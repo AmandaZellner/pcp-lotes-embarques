@@ -1,0 +1,8 @@
+{
+  "name": "PCP — Programação de Lotes, Prazos & Embarques",
+  "description": "Sistema industrial completo de Planejamento e Controle da Produção para gestão de cronograma de lotes, calendário fabril, capacidade em UPs, importação da Programação Geral, controle de especiais (Nº PES) e matriz logística de embarques por UF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

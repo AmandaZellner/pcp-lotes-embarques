@@ -1,0 +1,529 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & Identity Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isOptionalDateStr(val) {
+      return val is string && (val.size() == 0 || (val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'pcp@francobachot.com.br';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function emailToSlug(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data.role;
+    }
+
+    function isActiveMember() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/user_profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data.active == true;
+    }
+
+    function hasRole(r) {
+      return isActiveMember() && userRole() == r;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidProductionBatch(data) {
+      return data.keys().hasAll([
+        'batchCode', 'exercise', 'salesStartDate', 'salesEndDate', 'pcpScheduleDate',
+        'collectiveVacationDays', 'weeklyPieceGoal', 'weeklyUpGoal', 'baseWeeklyHours',
+        'line1LeadDays', 'line2ExtraDays', 'notes', 'status', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'batchCode', 'exercise', 'salesStartDate', 'salesEndDate', 'pcpScheduleDate',
+        'collectiveVacationDays', 'weeklyPieceGoal', 'weeklyUpGoal', 'baseWeeklyHours',
+        'line1LeadDays', 'line2ExtraDays',
+        'line1ExpStart', 'line1ExpEnd', 'line1PieceGoal', 'line1UpGoal',
+        'line2ExpStart', 'line2ExpEnd', 'line2PieceGoal', 'line2UpGoal',
+        'notes', 'status', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 32 &&
+      data.exercise is number && data.exercise >= 2020 && data.exercise <= 2100 &&
+      isValidDateStr(data.salesStartDate) &&
+      isValidDateStr(data.salesEndDate) &&
+      isValidDateStr(data.pcpScheduleDate) &&
+      data.collectiveVacationDays is number && data.collectiveVacationDays >= 0 && data.collectiveVacationDays <= 90 &&
+      data.weeklyPieceGoal is number && data.weeklyPieceGoal >= 0 && data.weeklyPieceGoal <= 500000 &&
+      data.weeklyUpGoal is number && data.weeklyUpGoal >= 0 && data.weeklyUpGoal <= 500000 &&
+      data.baseWeeklyHours is number && data.baseWeeklyHours >= 1 && data.baseWeeklyHours <= 168 &&
+      data.line1LeadDays is number && data.line1LeadDays >= 1 && data.line1LeadDays <= 365 &&
+      data.line2ExtraDays is number && data.line2ExtraDays >= 0 && data.line2ExtraDays <= 120 &&
+      (!('line1ExpStart' in data) || isOptionalDateStr(data.line1ExpStart)) &&
+      (!('line1ExpEnd' in data) || isOptionalDateStr(data.line1ExpEnd)) &&
+      (!('line1PieceGoal' in data) || (data.line1PieceGoal is number && data.line1PieceGoal >= 0 && data.line1PieceGoal <= 500000)) &&
+      (!('line1UpGoal' in data) || (data.line1UpGoal is number && data.line1UpGoal >= 0 && data.line1UpGoal <= 500000)) &&
+      (!('line2ExpStart' in data) || isOptionalDateStr(data.line2ExpStart)) &&
+      (!('line2ExpEnd' in data) || isOptionalDateStr(data.line2ExpEnd)) &&
+      (!('line2PieceGoal' in data) || (data.line2PieceGoal is number && data.line2PieceGoal >= 0 && data.line2PieceGoal <= 500000)) &&
+      (!('line2UpGoal' in data) || (data.line2UpGoal is number && data.line2UpGoal >= 0 && data.line2UpGoal <= 500000)) &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.status in ['planejado', 'programado', 'em_producao', 'expedido', 'encerrado'] &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarException(data) {
+      return data.keys().hasAll([
+        'date', 'endDate', 'type', 'workdayWeight', 'title', 'swappedWithDate',
+        'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'date', 'endDate', 'type', 'workdayWeight', 'title', 'swappedWithDate',
+        'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDateStr(data.date) &&
+      isOptionalDateStr(data.endDate) &&
+      data.type in ['feriado', 'ferias_coletivas', 'troca_feriado', 'meio_turno'] &&
+      data.workdayWeight is number && (data.workdayWeight == 0 || data.workdayWeight == 0.5 || data.workdayWeight == 1) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      isOptionalDateStr(data.swappedWithDate) &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBadges(badges) {
+      return badges is list &&
+        badges.size() <= 10 &&
+        (badges.size() == 0 || (badges[0] is string && badges[0].size() <= 80));
+    }
+
+    function isValidBatchItem(data) {
+      return data.keys().hasAll([
+        'isnItemLote', 'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto',
+        'grupoProdutos', 'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido',
+        'dataEntrega', 'codCliente', 'lote', 'produto', 'descricao', 'observacoes',
+        'descricaoPintura', 'opcionais', 'valorTotalItem', 'upUnitaria', 'upTotal',
+        'especiais', 'nomeEstado', 'uf', 'productLine', 'isSpecial', 'pesCode',
+        'badges', 'specialStatus', 'engineeringNotes', 'purchaseNotes',
+        'productionStatus', 'shippingStatus', 'shippingNotes',
+        'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'isnItemLote', 'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto',
+        'grupoProdutos', 'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido',
+        'dataEntrega', 'codCliente', 'lote', 'produto', 'descricao', 'observacoes',
+        'descricaoPintura', 'opcionais', 'valorTotalItem', 'upUnitaria', 'upTotal',
+        'especiais', 'nomeEstado', 'uf', 'productLine', 'isSpecial', 'pesCode',
+        'badges', 'specialStatus', 'engineeringNotes', 'purchaseNotes',
+        'productionStatus', 'shippingStatus', 'shippingNotes',
+        'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.isnItemLote is string && data.isnItemLote.size() >= 1 && data.isnItemLote.size() <= 64 &&
+      data.isnItemPedido is string && data.isnItemPedido.size() <= 64 &&
+      data.exercicio is string && data.exercicio.size() <= 16 &&
+      data.tipoLote is string && data.tipoLote.size() <= 80 &&
+      data.tipoProduto is string && data.tipoProduto.size() <= 80 &&
+      data.grupoProdutos is string && data.grupoProdutos.size() <= 100 &&
+      data.tipoFabricacao in ['INTERNA', 'TERCEIRIZADA', 'MISTA'] &&
+      data.quantidade is number && data.quantidade >= 0 && data.quantidade <= 1000000 &&
+      data.pedidoClienteRep is string && data.pedidoClienteRep.size() <= 120 &&
+      data.pedido is string && data.pedido.size() <= 64 &&
+      isOptionalDateStr(data.dataEntrega) &&
+      data.codCliente is string && data.codCliente.size() <= 64 &&
+      data.lote is string && data.lote.size() >= 1 && data.lote.size() <= 32 &&
+      data.produto is string && data.produto.size() <= 80 &&
+      data.descricao is string && data.descricao.size() <= 300 &&
+      data.observacoes is string && data.observacoes.size() <= 1000 &&
+      data.descricaoPintura is string && data.descricaoPintura.size() <= 200 &&
+      data.opcionais is string && data.opcionais.size() <= 300 &&
+      data.valorTotalItem is number && data.valorTotalItem >= 0 && data.valorTotalItem <= 100000000 &&
+      data.upUnitaria is number && data.upUnitaria >= 0 && data.upUnitaria <= 100000 &&
+      data.upTotal is number && data.upTotal >= 0 && data.upTotal <= 1000000 &&
+      data.especiais is string && data.especiais.size() <= 120 &&
+      data.nomeEstado is string && data.nomeEstado.size() <= 64 &&
+      data.uf is string && data.uf.size() <= 2 &&
+      data.productLine in ['LINHA_1', 'LINHA_2'] &&
+      data.isSpecial is bool &&
+      data.pesCode is string && data.pesCode.size() <= 64 &&
+      isValidBadges(data.badges) &&
+      data.specialStatus in ['nao_aplicavel', 'aguardando_projeto', 'aguardando_compra', 'em_terceiros', 'liberado_producao'] &&
+      data.engineeringNotes is string && data.engineeringNotes.size() <= 500 &&
+      data.purchaseNotes is string && data.purchaseNotes.size() <= 500 &&
+      data.productionStatus in ['pendente', 'em_fabricacao', 'concluido'] &&
+      data.shippingStatus in ['pendente', 'separado', 'carregado', 'embarcado'] &&
+      data.shippingNotes is string && data.shippingNotes.size() <= 500 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, targetUid) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'role', 'sector', 'active', 'tenantId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'role', 'sector', 'active', 'tenantId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.uid == targetUid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+      data.role in ['admin_pcp', 'gerencia', 'compras', 'engenharia', 'producao', 'expedicao', 'visualizacao'] &&
+      data.sector is string && data.sector.size() <= 64 &&
+      data.active is bool &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, targetUid) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
+        data.uid == targetUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, targetUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'grantedBy', 'createdAt']) &&
+        data.uid == targetUid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRoleDirectory(data) {
+      return data.keys().hasAll([
+        'memberName', 'emailSlug', 'role', 'sector', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'memberName', 'emailSlug', 'role', 'sector', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+      data.emailSlug is string && data.emailSlug.size() >= 1 && data.emailSlug.size() <= 128 &&
+      data.role in ['admin_pcp', 'gerencia', 'compras', 'engenharia', 'producao', 'expedicao'] &&
+      data.sector is string && data.sector.size() <= 64 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. Production Batches (Cronograma de Lotes & Prazos)
+    match /production_batches/{batchId} {
+      allow get: if isVerified() && isValidId(batchId) && (isAdmin() || isActiveMember());
+      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
+
+      allow create: if isVerified() &&
+        isValidId(batchId) &&
+        isValidProductionBatch(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(batchId) &&
+        isValidProductionBatch(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'batchCode', 'exercise', 'salesStartDate', 'salesEndDate', 'pcpScheduleDate',
+          'collectiveVacationDays', 'weeklyPieceGoal', 'weeklyUpGoal', 'baseWeeklyHours',
+          'line1LeadDays', 'line2ExtraDays',
+          'line1ExpStart', 'line1ExpEnd', 'line1PieceGoal', 'line1UpGoal',
+          'line2ExpStart', 'line2ExpEnd', 'line2PieceGoal', 'line2UpGoal',
+          'notes', 'status', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(batchId) && isAdmin();
+    }
+
+    // 2. Factory Calendar Exceptions (Calendário Fabril)
+    match /factory_calendar/{exceptionId} {
+      allow get: if isVerified() && isValidId(exceptionId) && (isAdmin() || isActiveMember());
+      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
+
+      allow create: if isVerified() &&
+        isValidId(exceptionId) &&
+        isValidCalendarException(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(exceptionId) &&
+        isValidCalendarException(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'endDate', 'type', 'workdayWeight', 'title', 'swappedWithDate',
+          'notes', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(exceptionId) && isAdmin();
+    }
+
+    // 3. Batch Items (Programação Geral — keyed by ISN Item Lote)
+    match /batch_items/{itemId} {
+      allow get: if isVerified() && isValidId(itemId) && (isAdmin() || isActiveMember());
+      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
+
+      allow create: if isVerified() &&
+        isValidId(itemId) &&
+        isValidBatchItem(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(itemId) &&
+        isValidBatchItem(incoming()) &&
+        incoming().isnItemLote == existing().isnItemLote &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin PCP full operational update (including re-import upsert)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto', 'grupoProdutos',
+              'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido', 'dataEntrega',
+              'codCliente', 'lote', 'produto', 'descricao', 'observacoes',
+              'descricaoPintura', 'opcionais', 'valorTotalItem', 'upUnitaria', 'upTotal',
+              'especiais', 'nomeEstado', 'uf', 'productLine', 'isSpecial', 'pesCode',
+              'badges', 'specialStatus', 'engineeringNotes', 'purchaseNotes',
+              'productionStatus', 'shippingStatus', 'shippingNotes', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2A: Engenharia updates special status & engineering notes (blocked if already shipped)
+          (
+            hasRole('engenharia') &&
+            existing().shippingStatus != 'embarcado' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'specialStatus', 'engineeringNotes', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2B: Compras updates special status & purchase notes (blocked if already shipped)
+          (
+            hasRole('compras') &&
+            existing().shippingStatus != 'embarcado' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'specialStatus', 'purchaseNotes', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2C: Produção updates production status & special release status (blocked if already shipped)
+          (
+            hasRole('producao') &&
+            existing().shippingStatus != 'embarcado' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'productionStatus', 'specialStatus', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2D: Expedição updates shipping status, notes & missing UF correction (blocked once terminal 'embarcado')
+          (
+            hasRole('expedicao') &&
+            existing().shippingStatus != 'embarcado' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'shippingStatus', 'shippingNotes', 'uf', 'nomeEstado', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(itemId) && isAdmin();
+    }
+
+    // 4. User Profiles (Non-PII Role & Sector)
+    match /user_profiles/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot' && (existing().uid == request.auth.uid || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().active == true &&
+            (
+              incoming().role == 'visualizacao' ||
+              (
+                request.auth.token.email != null &&
+                exists(/databases/$(database)/documents/role_directory/$(emailToSlug(request.auth.token.email))) &&
+                incoming().role == get(/databases/$(database)/documents/role_directory/$(emailToSlug(request.auth.token.email))).data.role
+              )
+            )
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'role', 'sector', 'active', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    // 5. User Private Info (Isolated PII: email)
+    match /user_private/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerified() && existing().uid == request.auth.uid;
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == userId || isAdmin());
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == userId || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    // 6. Admins Registry
+    match /admins/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerified() && (existing().uid == request.auth.uid || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            request.auth.token.email != null &&
+            exists(/databases/$(database)/documents/role_directory/$(emailToSlug(request.auth.token.email))) &&
+            get(/databases/$(database)/documents/role_directory/$(emailToSlug(request.auth.token.email))).data.role == 'admin_pcp'
+          )
+        );
+
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    // 7. Role Directory (Admin-managed pre-authorized staff roster)
+    match /role_directory/{entryId} {
+      allow get: if isVerified() &&
+        isValidId(entryId) &&
+        (
+          isAdmin() ||
+          (request.auth.token.email != null && entryId == emailToSlug(request.auth.token.email))
+        );
+      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot' && isAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(entryId) &&
+        isValidRoleDirectory(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(entryId) &&
+        isValidRoleDirectory(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberName', 'emailSlug', 'role', 'sector', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(entryId) && isAdmin();
+    }
+  }
+}
