@@ -48,12 +48,12 @@ export interface BatchFormInput {
   line2ExtraDays: number;
   line1ExpStart: string;
   line1ExpEnd: string;
-  line1PieceGoal: number;
-  line1UpGoal: number;
+  line1PieceGoal?: number;
+  line1UpGoal?: number;
   line2ExpStart: string;
   line2ExpEnd: string;
-  line2PieceGoal: number;
-  line2UpGoal: number;
+  line2PieceGoal?: number;
+  line2UpGoal?: number;
   notes: string;
   status: BatchStatus;
 }
@@ -202,12 +202,11 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       const ref = doc(db, 'production_batches', docId);
       const existing = batches.find((b) => b.id === docId);
 
-      const l1Pieces = Math.min(500000, Math.max(0, Number(input.line1PieceGoal) || 0));
-      const l2Pieces = Math.min(500000, Math.max(0, Number(input.line2PieceGoal) || 0));
-      const l1Ups = Math.min(500000, Math.max(0, Number(input.line1UpGoal) || 0));
-      const l2Ups = Math.min(500000, Math.max(0, Number(input.line2UpGoal) || 0));
-      const totalPieces = Math.min(500000, l1Pieces + l2Pieces);
-      const totalUps = Math.min(500000, Math.round((l1Ups + l2Ups) * 10) / 10);
+      const totalPieces = Math.min(500000, Math.max(0, Number(input.weeklyPieceGoal) || 0));
+      const totalUps = Math.min(
+        500000,
+        Math.max(0, Math.round((Number(input.weeklyUpGoal) || 0) * 10) / 10),
+      );
 
       const baseFields = {
         batchCode: truncateStr(input.batchCode, 32),
@@ -223,12 +222,8 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         line2ExtraDays: Math.min(120, Math.max(0, Number(input.line2ExtraDays) || 7)),
         line1ExpStart: input.line1ExpStart || '',
         line1ExpEnd: input.line1ExpEnd || '',
-        line1PieceGoal: l1Pieces,
-        line1UpGoal: l1Ups,
         line2ExpStart: input.line2ExpStart || '',
         line2ExpEnd: input.line2ExpEnd || '',
-        line2PieceGoal: l2Pieces,
-        line2UpGoal: l2Ups,
         notes: truncateStr(input.notes, 500),
         status: input.status,
         updatedBy: uid,

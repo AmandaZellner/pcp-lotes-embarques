@@ -60,12 +60,8 @@ const EMPTY_FORM: BatchFormInput = {
   line2ExtraDays: 7,
   line1ExpStart: DEFAULT_WINDOWS.line1ExpStart,
   line1ExpEnd: DEFAULT_WINDOWS.line1ExpEnd,
-  line1PieceGoal: 2250,
-  line1UpGoal: 3150,
   line2ExpStart: DEFAULT_WINDOWS.line2ExpStart,
   line2ExpEnd: DEFAULT_WINDOWS.line2ExpEnd,
-  line2PieceGoal: 750,
-  line2UpGoal: 1050,
   notes: '',
   status: 'planejado',
 };
@@ -78,18 +74,22 @@ const STATUS_TEXT: Record<BatchStatus, string> = {
   encerrado: 'text-slate-400',
 };
 
-function MetricProgressCell({
-  programmed,
+function ConsolidatedMetricCell({
+  programmedTotal,
   goal,
+  line1Value,
+  line2Value,
   isDecimal = false,
 }: {
-  programmed: number;
+  programmedTotal: number;
   goal: number;
+  line1Value: number;
+  line2Value: number;
   isDecimal?: boolean;
 }) {
   const fmt = (n: number) => (isDecimal ? formatDecimal(n, 1) : formatInt(n));
-  const pct = goal > 0 ? (programmed / goal) * 100 : 0;
-  const diff = Math.round((programmed - goal) * 10) / 10;
+  const pct = goal > 0 ? (programmedTotal / goal) * 100 : 0;
+  const diff = Math.round((programmedTotal - goal) * 10) / 10;
 
   let barColor = 'bg-emerald-600';
   let tagClass = 'text-emerald-700 bg-emerald-50 border-emerald-200';
@@ -99,14 +99,14 @@ function MetricProgressCell({
     barColor = 'bg-slate-300';
     tagClass = 'text-slate-500 bg-slate-50 border-slate-200';
     tagText = 'Sem meta';
-  } else if (programmed > goal) {
+  } else if (programmedTotal > goal) {
     barColor = 'bg-red-600';
     tagClass = 'text-red-700 bg-red-50 border-red-200';
-    tagText = `+${fmt(programmed - goal)} exc.`;
-  } else if (programmed < goal * 0.85) {
+    tagText = `+${fmt(programmedTotal - goal)} exc.`;
+  } else if (programmedTotal < goal * 0.85) {
     barColor = 'bg-red-500';
     tagClass = 'text-red-700 bg-red-50 border-red-200';
-    tagText = `-${fmt(goal - programmed)}`;
+    tagText = `-${fmt(goal - programmedTotal)}`;
   } else if (diff === 0) {
     barColor = 'bg-emerald-600';
     tagClass = 'text-emerald-700 bg-emerald-50 border-emerald-200';
@@ -114,14 +114,14 @@ function MetricProgressCell({
   } else {
     barColor = 'bg-emerald-600';
     tagClass = 'text-emerald-700 bg-emerald-50 border-emerald-200';
-    tagText = `Saldo ${fmt(goal - programmed)}`;
+    tagText = `Saldo ${fmt(goal - programmedTotal)}`;
   }
 
   return (
-    <div className="min-w-[168px] space-y-1.5">
+    <div className="min-w-[178px] space-y-1.5">
       <div className="flex items-center justify-between gap-2 font-mono tabular-nums text-xs">
-        <span className="text-slate-900 font-medium">
-          {fmt(programmed)}{' '}
+        <span className="text-slate-900 font-semibold">
+          {fmt(programmedTotal)}{' '}
           <span className="text-slate-400 font-normal">/ {fmt(goal)}</span>
         </span>
         <span
@@ -135,6 +135,9 @@ function MetricProgressCell({
           className={`h-full transition-all ${barColor}`}
           style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
         />
+      </div>
+      <div className="text-[11px] font-mono tabular-nums text-slate-400">
+        L1 {fmt(line1Value)} · L2 {fmt(line2Value)}
       </div>
     </div>
   );
@@ -173,6 +176,8 @@ export function BatchScheduleModule({
         line1Ups: number;
         line2Pieces: number;
         line2Ups: number;
+        totalPieces: number;
+        totalUps: number;
         itemsCount: number;
       }
     >();
@@ -183,9 +188,13 @@ export function BatchScheduleModule({
         line1Ups: 0,
         line2Pieces: 0,
         line2Ups: 0,
+        totalPieces: 0,
+        totalUps: 0,
         itemsCount: 0,
       };
       curr.itemsCount += 1;
+      curr.totalPieces += item.quantidade;
+      curr.totalUps += item.upTotal;
       if (item.productLine === 'LINHA_2') {
         curr.line2Pieces += item.quantidade;
         curr.line2Ups += item.upTotal;
@@ -211,6 +220,8 @@ export function BatchScheduleModule({
         line1Ups: 0,
         line2Pieces: 0,
         line2Ups: 0,
+        totalPieces: 0,
+        totalUps: 0,
         itemsCount: 0,
       };
       return { batch, metrics, prog };
@@ -237,7 +248,6 @@ export function BatchScheduleModule({
     [enrichedBatches, drawerBatchId],
   );
 
-  // Live modal calculations
   const modalSalesDuration = useMemo(() => {
     if (!modalOpen) return { calendarDays: 0, workdays: 0 };
     return calculateSalesDuration(form.salesStartDate, form.salesEndDate, weightMap);
@@ -248,8 +258,6 @@ export function BatchScheduleModule({
     const synthetic: ProductionBatch = {
       id: form.id || 'preview',
       ...form,
-      weeklyPieceGoal: (Number(form.line1PieceGoal) || 0) + (Number(form.line2PieceGoal) || 0),
-      weeklyUpGoal: (Number(form.line1UpGoal) || 0) + (Number(form.line2UpGoal) || 0),
       tenantId: 'pcp_francobachot',
       createdBy: '',
       updatedBy: '',
@@ -275,19 +283,15 @@ export function BatchScheduleModule({
       salesEndDate: b.salesEndDate,
       pcpScheduleDate: b.pcpScheduleDate,
       collectiveVacationDays: b.collectiveVacationDays,
-      weeklyPieceGoal: metrics.line1PieceGoal + metrics.line2PieceGoal,
-      weeklyUpGoal: metrics.line1UpGoal + metrics.line2UpGoal,
+      weeklyPieceGoal: b.weeklyPieceGoal,
+      weeklyUpGoal: b.weeklyUpGoal,
       baseWeeklyHours: b.baseWeeklyHours,
       line1LeadDays: b.line1LeadDays,
       line2ExtraDays: b.line2ExtraDays,
       line1ExpStart: metrics.expeditionWeekLine1Start,
       line1ExpEnd: metrics.expeditionWeekLine1End,
-      line1PieceGoal: metrics.line1PieceGoal,
-      line1UpGoal: metrics.line1UpGoal,
       line2ExpStart: metrics.expeditionWeekLine2Start,
       line2ExpEnd: metrics.expeditionWeekLine2End,
-      line2PieceGoal: metrics.line2PieceGoal,
-      line2UpGoal: metrics.line2UpGoal,
       notes: b.notes,
       status: b.status,
     });
@@ -295,7 +299,11 @@ export function BatchScheduleModule({
   };
 
   const handlePcpDateChange = (nextDate: string) => {
-    const suggested = suggestLineWindows(nextDate, form.line1LeadDays || 62, form.line2ExtraDays ?? 7);
+    const suggested = suggestLineWindows(
+      nextDate,
+      form.line1LeadDays || 62,
+      form.line2ExtraDays ?? 7,
+    );
     setForm((prev) => ({
       ...prev,
       pcpScheduleDate: nextDate,
@@ -341,7 +349,7 @@ export function BatchScheduleModule({
 
   return (
     <div className="space-y-6">
-      {/* Minimal Header & Filter Bar — no KPI cards */}
+      {/* Minimal Header & Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="mr-2">
@@ -398,7 +406,7 @@ export function BatchScheduleModule({
         )}
       </div>
 
-      {/* Clean 6-Column Grouped Batch Table */}
+      {/* Clean 6-Column Grouped Batch Table (Consolidated Goal per Batch, Separate L1/L2 Dates) */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3">
@@ -416,7 +424,7 @@ export function BatchScheduleModule({
             </h3>
             <p className="text-sm text-slate-500 max-w-md mx-auto">
               {batches.length === 0
-                ? 'Cadastre seus lotes para acompanhar prazos de expedição da Linha 1 (CLASSIC/TRENDS/L\'AVENIR/URBAN) e Linha 2 (ZEALL/ENJOY).'
+                ? 'Cadastre seus lotes para acompanhar prazos de expedição da Linha 1 (CLASSIC/TRENDS/L\'AVENIR/URBAN) e Linha 2 (ZEALL/ENJOY) contra a meta consolidada do lote.'
                 : 'Altere o filtro de lote ou exercício para visualizar os registros.'}
             </p>
             {canManage && batches.length === 0 && (
@@ -502,17 +510,29 @@ export function BatchScheduleModule({
                       <span className="text-slate-600">{formatDecimal(metrics.realHoursL1, 1)}h</span>
                     </td>
 
-                    <td className="py-4 px-4 align-middle">
-                      <MetricProgressCell
-                        programmed={prog.line1Pieces}
-                        goal={metrics.line1PieceGoal}
+                    {/* Consolidated Peças (L1 + L2 vs Single Batch Goal) */}
+                    <td
+                      rowSpan={2}
+                      className="py-4 px-4 align-middle border-l border-slate-100 bg-white group-hover:bg-slate-50/70"
+                    >
+                      <ConsolidatedMetricCell
+                        programmedTotal={prog.totalPieces}
+                        goal={batch.weeklyPieceGoal}
+                        line1Value={prog.line1Pieces}
+                        line2Value={prog.line2Pieces}
                       />
                     </td>
 
-                    <td className="py-4 px-4 align-middle">
-                      <MetricProgressCell
-                        programmed={prog.line1Ups}
-                        goal={metrics.line1UpGoal}
+                    {/* Consolidated UPs 42h (L1 + L2 vs Single Batch Goal) */}
+                    <td
+                      rowSpan={2}
+                      className="py-4 px-4 align-middle border-l border-slate-100 bg-white group-hover:bg-slate-50/70"
+                    >
+                      <ConsolidatedMetricCell
+                        programmedTotal={prog.totalUps}
+                        goal={batch.weeklyUpGoal}
+                        line1Value={prog.line1Ups}
+                        line2Value={prog.line2Ups}
                         isDecimal
                       />
                     </td>
@@ -608,21 +628,6 @@ export function BatchScheduleModule({
                       <span className="text-slate-400">·</span>{' '}
                       <span className="text-slate-600">{formatDecimal(metrics.realHoursL2, 1)}h</span>
                     </td>
-
-                    <td className="py-3.5 px-4 align-middle">
-                      <MetricProgressCell
-                        programmed={prog.line2Pieces}
-                        goal={metrics.line2PieceGoal}
-                      />
-                    </td>
-
-                    <td className="py-3.5 px-4 align-middle">
-                      <MetricProgressCell
-                        programmed={prog.line2Ups}
-                        goal={metrics.line2UpGoal}
-                        isDecimal
-                      />
-                    </td>
                   </tr>
                 </tbody>
               ))}
@@ -682,12 +687,43 @@ export function BatchScheduleModule({
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6 text-xs">
-              {/* Comercial & Férias */}
+              {/* Consolidated Goal Summary */}
               <div className="space-y-3">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Meta Consolidada do Lote (Linha 1 + Linha 2)
+                </h3>
+                <div className="grid grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-md p-3.5 font-mono tabular-nums">
+                  <div>
+                    <div className="font-sans text-[11px] text-slate-500">Peças (Prog. / Meta)</div>
+                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
+                      {formatInt(drawerEntry.prog.totalPieces)} /{' '}
+                      {formatInt(drawerEntry.batch.weeklyPieceGoal)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      L1 {formatInt(drawerEntry.prog.line1Pieces)} · L2{' '}
+                      {formatInt(drawerEntry.prog.line2Pieces)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[11px] text-slate-500">UPs 42h (Prog. / Meta)</div>
+                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
+                      {formatDecimal(drawerEntry.prog.totalUps, 1)} /{' '}
+                      {formatDecimal(drawerEntry.batch.weeklyUpGoal, 1)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      L1 {formatDecimal(drawerEntry.prog.line1Ups, 1)} · L2{' '}
+                      {formatDecimal(drawerEntry.prog.line2Ups, 1)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Comercial & Férias */}
+              <div className="pt-5 border-t border-slate-200 space-y-3">
                 <h3 className="text-xs font-semibold text-slate-900">
                   Janela Comercial, Programação &amp; Férias
                 </h3>
-                <div className="grid grid-cols-2 gap-y-3 gap-x-4 border-t border-slate-100 pt-3">
+                <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <div>
                     <div className="text-slate-500">Período de Venda</div>
                     <div className="mt-0.5 font-mono font-medium text-slate-900 tabular-nums">
@@ -765,20 +801,6 @@ export function BatchScheduleModule({
                       {drawerEntry.metrics.contaFabL1} dias corridos
                     </div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">Peças (Prog. / Meta)</div>
-                    <div className="mt-0.5 font-mono font-medium text-slate-900 tabular-nums">
-                      {formatInt(drawerEntry.prog.line1Pieces)} /{' '}
-                      {formatInt(drawerEntry.metrics.line1PieceGoal)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">UPs 42h (Prog. / Meta)</div>
-                    <div className="mt-0.5 font-mono font-medium text-slate-900 tabular-nums">
-                      {formatDecimal(drawerEntry.prog.line1Ups, 1)} /{' '}
-                      {formatDecimal(drawerEntry.metrics.line1UpGoal, 1)}
-                    </div>
-                  </div>
                 </div>
               </div>
 
@@ -823,47 +845,14 @@ export function BatchScheduleModule({
                       {drawerEntry.metrics.contaFabL2} dias corridos
                     </div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">Peças (Prog. / Meta)</div>
-                    <div className="mt-0.5 font-mono font-medium text-slate-900 tabular-nums">
-                      {formatInt(drawerEntry.prog.line2Pieces)} /{' '}
-                      {formatInt(drawerEntry.metrics.line2PieceGoal)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">UPs 42h (Prog. / Meta)</div>
-                    <div className="mt-0.5 font-mono font-medium text-slate-900 tabular-nums">
-                      {formatDecimal(drawerEntry.prog.line2Ups, 1)} /{' '}
-                      {formatDecimal(drawerEntry.metrics.line2UpGoal, 1)}
-                    </div>
-                  </div>
                 </div>
               </div>
 
-              {/* Consolidated & Notes */}
-              <div className="pt-5 border-t border-slate-200 space-y-3">
-                <h3 className="text-xs font-semibold text-slate-900">Consolidado &amp; Observações</h3>
-                <div className="flex items-center justify-between text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2.5">
-                  <span className="font-sans text-slate-600">Total Lote (L1 + L2)</span>
-                  <span className="text-slate-900 font-semibold">
-                    {formatInt(drawerEntry.prog.line1Pieces + drawerEntry.prog.line2Pieces)} /{' '}
-                    {formatInt(
-                      drawerEntry.metrics.line1PieceGoal + drawerEntry.metrics.line2PieceGoal,
-                    )}{' '}
-                    pçs ·{' '}
-                    {formatDecimal(drawerEntry.prog.line1Ups + drawerEntry.prog.line2Ups, 1)} /{' '}
-                    {formatDecimal(
-                      drawerEntry.metrics.line1UpGoal + drawerEntry.metrics.line2UpGoal,
-                      1,
-                    )}{' '}
-                    UPs
-                  </span>
-                </div>
-                <div>
-                  <div className="text-slate-500 mb-1">Observações do Lote</div>
-                  <div className="text-slate-800 leading-relaxed bg-slate-50 border border-slate-200 rounded-md p-3">
-                    {drawerEntry.batch.notes || 'Nenhuma observação cadastrada para este lote.'}
-                  </div>
+              {/* Observações */}
+              <div className="pt-5 border-t border-slate-200 space-y-2">
+                <h3 className="text-xs font-semibold text-slate-900">Observações do Lote</h3>
+                <div className="text-slate-800 leading-relaxed bg-slate-50 border border-slate-200 rounded-md p-3">
+                  {drawerEntry.batch.notes || 'Nenhuma observação cadastrada para este lote.'}
                 </div>
               </div>
             </div>
@@ -881,7 +870,7 @@ export function BatchScheduleModule({
                   {form.id ? `Editar Lote ${form.batchCode}` : 'Cadastrar Novo Lote'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Configure venda, programação PCP, férias coletivas e metas/datas individuais por linha.
+                  Configure a meta única do lote (Linha 1 + Linha 2) e as janelas de expedição de cada linha.
                 </p>
               </div>
               <button
@@ -894,8 +883,8 @@ export function BatchScheduleModule({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
-              {/* Row 1: Identification & Vacation */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              {/* Header Row 1: Código, Exercício, Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Código do Lote *
@@ -938,6 +927,10 @@ export function BatchScheduleModule({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Header Row 2: Férias Coletivas + Meta Única Consolidada (Peças & UPs) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Férias Coletivas (dias)
@@ -953,10 +946,41 @@ export function BatchScheduleModule({
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Meta de Peças do Lote *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={500000}
+                    value={form.weeklyPieceGoal}
+                    onChange={(e) =>
+                      setForm({ ...form, weeklyPieceGoal: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Meta de UPs (42h) do Lote *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={500000}
+                    step="0.5"
+                    value={form.weeklyUpGoal}
+                    onChange={(e) => setForm({ ...form, weeklyUpGoal: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </div>
               </div>
 
-              {/* Row 2: Sales Period + Live Sales Duration + PCP Tuesday */}
-              <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              {/* Sales Period + Live Sales Duration + PCP Tuesday */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-100">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1020,21 +1044,23 @@ export function BatchScheduleModule({
                 </div>
               </div>
 
-              {/* Line 1 Individual Configuration */}
+              {/* Line 1 Expedition Dates & Net Workdays/Hours Only */}
               <div className="p-4 border border-slate-200 rounded-md space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-slate-900">
                     Linha 1 — CLASSIC - TRENDS - L&apos;AVENIR - URBAN
                   </div>
                   {modalLiveMetrics && (
-                    <span className="text-[11px] font-mono text-slate-500">
+                    <span className="text-xs font-mono text-slate-700 tabular-nums">
                       {formatDecimal(modalLiveMetrics.realWorkdaysL1, 1)} dias úteis ·{' '}
-                      {formatDecimal(modalLiveMetrics.realHoursL1, 1)}h · Conta Fab{' '}
-                      {modalLiveMetrics.contaFabL1}d
+                      {formatDecimal(modalLiveMetrics.realHoursL1, 1)}h{' '}
+                      <span className="text-slate-400">
+                        (Conta Fab {modalLiveMetrics.contaFabL1}d)
+                      </span>
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
                       Expedição Início
@@ -1043,7 +1069,7 @@ export function BatchScheduleModule({
                       type="date"
                       value={form.line1ExpStart}
                       onChange={(e) => setForm({ ...form, line1ExpStart: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                     />
                   </div>
                   <div>
@@ -1054,56 +1080,29 @@ export function BatchScheduleModule({
                       type="date"
                       value={form.line1ExpEnd}
                       onChange={(e) => setForm({ ...form, line1ExpEnd: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Meta de Peças
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={500000}
-                      value={form.line1PieceGoal}
-                      onChange={(e) =>
-                        setForm({ ...form, line1PieceGoal: Number(e.target.value) })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Meta de UPs (42h)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={500000}
-                      step="0.5"
-                      value={form.line1UpGoal}
-                      onChange={(e) => setForm({ ...form, line1UpGoal: Number(e.target.value) })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Line 2 Individual Configuration */}
+              {/* Line 2 Expedition Dates & Net Workdays/Hours Only */}
               <div className="p-4 border border-blue-200 bg-blue-50/20 rounded-md space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-blue-900">
-                    Linha 2 — ZEALL - ENJOY (padrão +7 dias após Linha 1)
+                    Linha 2 — ZEALL - ENJOY (+7 dias após Linha 1)
                   </div>
                   {modalLiveMetrics && (
-                    <span className="text-[11px] font-mono text-blue-700">
+                    <span className="text-xs font-mono text-blue-800 tabular-nums">
                       {formatDecimal(modalLiveMetrics.realWorkdaysL2, 1)} dias úteis ·{' '}
-                      {formatDecimal(modalLiveMetrics.realHoursL2, 1)}h · Conta Fab{' '}
-                      {modalLiveMetrics.contaFabL2}d
+                      {formatDecimal(modalLiveMetrics.realHoursL2, 1)}h{' '}
+                      <span className="text-blue-500">
+                        (Conta Fab {modalLiveMetrics.contaFabL2}d)
+                      </span>
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
                       Expedição Início
@@ -1112,7 +1111,7 @@ export function BatchScheduleModule({
                       type="date"
                       value={form.line2ExpStart}
                       onChange={(e) => setForm({ ...form, line2ExpStart: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                     />
                   </div>
                   <div>
@@ -1123,83 +1122,54 @@ export function BatchScheduleModule({
                       type="date"
                       value={form.line2ExpEnd}
                       onChange={(e) => setForm({ ...form, line2ExpEnd: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Meta de Peças
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={500000}
-                      value={form.line2PieceGoal}
-                      onChange={(e) =>
-                        setForm({ ...form, line2PieceGoal: Number(e.target.value) })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Meta de UPs (42h)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={500000}
-                      step="0.5"
-                      value={form.line2UpGoal}
-                      onChange={(e) => setForm({ ...form, line2UpGoal: Number(e.target.value) })}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Notes & Consolidated Totals */}
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Observações do Lote
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={500}
-                    value={form.notes}
-                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                    placeholder="Ex: Semana de retorno de férias coletivas, ajustes de capacidade..."
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2 font-mono tabular-nums">
-                  <span className="font-sans">Total consolidado do lote (L1 + L2)</span>
-                  <span className="font-semibold text-slate-900">
-                    {formatInt((Number(form.line1PieceGoal) || 0) + (Number(form.line2PieceGoal) || 0))}{' '}
-                    peças ·{' '}
-                    {formatDecimal((Number(form.line1UpGoal) || 0) + (Number(form.line2UpGoal) || 0), 1)}{' '}
-                    UPs (42h/sem)
-                  </span>
-                </div>
+              {/* Notes */}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Observações do Lote
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                  placeholder="Ex: Semana de retorno de férias coletivas, ajustes de capacidade..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {saving ? 'Salvando...' : form.id ? 'Atualizar Lote' : 'Criar Lote'}
-                </button>
+              {/* Footer Summary + Actions */}
+              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-700">
+                  Meta Consolidada do Lote:{' '}
+                  <strong className="font-mono text-slate-900 tabular-nums">
+                    {formatInt(Number(form.weeklyPieceGoal) || 0)} peças ·{' '}
+                    {formatDecimal(Number(form.weeklyUpGoal) || 0, 1)} UPs
+                  </strong>{' '}
+                  <span className="text-slate-500">(Linha 1 + Linha 2)</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {saving ? 'Salvando...' : form.id ? 'Atualizar Lote' : 'Criar Lote'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
