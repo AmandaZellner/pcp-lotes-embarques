@@ -41,3 +41,75 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* Clean A4 print styling for Folha de Programação (Impressão/PDF) */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 12mm;
+  }
+
+  @page weekly-landscape {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  .pcp-print-landscape {
+    page: weekly-landscape;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .pcp-print-overlay {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .pcp-print-sheet {
+    display: block !important;
+    box-shadow: none !important;
+    border: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .pcp-print-body {
+    overflow: visible !important;
+    max-height: none !important;
+    padding: 0 !important;
+  }
+
+  .pcp-print-body thead {
+    display: table-header-group;
+  }
+
+  .pcp-print-body tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .pcp-print-wave-header {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
+
+

@@ -1,249 +1,267 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { TENANT_ID } from '../firebase';
 import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-} from 'firebase/firestore';
-import {
-  auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-  TENANT_ID,
-} from '../firebase';
-import {
-  emailToSlug,
+  DEFAULT_SECTOR_ACCESSES,
+  resolveLinkedProductionSector,
   ROLE_META,
-  truncateStr,
-  type RoleDirectoryEntry,
+  usernameToSlug,
+  type ProductionSector,
+  type PublicSectorUser,
   type UserProfile,
   type UserRole,
 } from '../types/pcp';
 
+export interface AuthenticatedSessionUser {
+  uid: string;
+  username: string;
+  usernameSlug: string;
+  displayName: string;
+  role: Exclude<UserRole, 'visualizacao'>;
+  sector: string;
+  isPrimaryAdmin: boolean;
+}
+
 interface AuthContextValue {
-  user: User | null;
+  user: AuthenticatedSessionUser | null;
   profile: UserProfile | null;
+  authToken: string | null;
+  isPrimaryAdmin: boolean;
   realRole: UserRole;
   effectiveRole: UserRole;
+  effectiveSector: ProductionSector | null;
+  isSectorLeaderView: boolean;
   permissions: (typeof ROLE_META)[UserRole];
   previewRole: UserRole | null;
-  setPreviewRole: (role: UserRole | null) => void;
+  previewSector: ProductionSector | null;
+  setPreviewRole: (role: UserRole | null, sector?: ProductionSector | null) => void;
+  availableUsers: PublicSectorUser[];
+  needsAdminSetup: boolean;
   loading: boolean;
   authError: string | null;
-  signInWithGoogle: () => Promise<void>;
+  clearAuthError: () => void;
+  refreshBootstrapStatus: () => Promise<void>;
+  loginWithCredentials: (username: string, password: string) => Promise<boolean>;
+  setupPrimaryAdmin: (password: string) => Promise<boolean>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function fallbackPublicUsers(): PublicSectorUser[] {
+  return DEFAULT_SECTOR_ACCESSES.map((u) => ({
+    id: usernameToSlug(u.username),
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    sector: u.sector,
+    isPrimaryAdmin: u.isPrimaryAdmin,
+    active: true,
+    passwordConfigured: false,
+  }));
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  // Bearer session token and user state live strictly in React memory (never localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [sessionUser, setSessionUser] = useState<AuthenticatedSessionUser | null>(null);
+  const [availableUsers, setAvailableUsers] = useState<PublicSectorUser[]>(fallbackPublicUsers);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+  const [previewRole, setPreviewRoleState] = useState<UserRole | null>(null);
+  const [previewSector, setPreviewSectorState] = useState<ProductionSector | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
+  const refreshBootstrapStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/bootstrap-status', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        throw new Error('Não foi possível carregar os usuários cadastrados.');
       }
-
-      if (!firebaseUser) {
-        setUser(null);
-        setProfile(null);
-        setPreviewRole(null);
-        setLoading(false);
-        return;
+      const data = (await res.json()) as {
+        needsAdminSetup?: boolean;
+        users?: PublicSectorUser[];
+      };
+      setNeedsAdminSetup(Boolean(data.needsAdminSetup));
+      if (Array.isArray(data.users) && data.users.length > 0) {
+        setAvailableUsers(data.users);
       }
-
-      setUser(firebaseUser);
-      setAuthError(null);
-
-      try {
-        const uid = firebaseUser.uid;
-        const email = (firebaseUser.email || '').trim().toLowerCase();
-        const displayName = truncateStr(
-          firebaseUser.displayName || email.split('@')[0] || 'Usuário',
-          120,
-        );
-        const isBootstrapped = email === BOOTSTRAPPED_ADMIN_EMAIL && firebaseUser.emailVerified;
-
-        // 1. Check or bootstrap user_profiles/{uid}
-        const profileRef = doc(db, 'user_profiles', uid);
-        let profileSnap;
-        try {
-          profileSnap = await getDoc(profileRef);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, `user_profiles/${uid}`);
-        }
-
-        if (!profileSnap.exists()) {
-          let assignedRole: UserRole = isBootstrapped ? 'admin_pcp' : 'visualizacao';
-          let assignedSector = isBootstrapped ? 'PCP' : 'Consulta';
-
-          // Check Admin-managed pre-authorized role_directory/{emailSlug}
-          if (!isBootstrapped && email) {
-            const slug = emailToSlug(email);
-            try {
-              const dirSnap = await getDoc(doc(db, 'role_directory', slug));
-              if (dirSnap.exists()) {
-                const dirData = dirSnap.data() as RoleDirectoryEntry;
-                assignedRole = dirData.role;
-                assignedSector = dirData.sector || ROLE_META[dirData.role].sector;
-              }
-            } catch {
-              // Not pre-authorized in role_directory — default to visualizacao
-            }
-          }
-
-          try {
-            await setDoc(profileRef, {
-              uid,
-              displayName,
-              role: assignedRole,
-              sector: truncateStr(assignedSector, 64),
-              active: true,
-              tenantId: TENANT_ID,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, `user_profiles/${uid}`);
-          }
-
-          if (assignedRole === 'admin_pcp') {
-            try {
-              const adminRef = doc(db, 'admins', uid);
-              const adminSnap = await getDoc(adminRef);
-              if (!adminSnap.exists()) {
-                await setDoc(adminRef, {
-                  uid,
-                  displayName,
-                  grantedBy: uid,
-                  createdAt: serverTimestamp(),
-                });
-              }
-            } catch (err) {
-              handleFirestoreError(err, OperationType.CREATE, `admins/${uid}`);
-            }
-          }
-        } else if (isBootstrapped) {
-          // Ensure bootstrapped admin has admins/{uid} record
-          try {
-            const adminRef = doc(db, 'admins', uid);
-            const adminSnap = await getDoc(adminRef);
-            if (!adminSnap.exists()) {
-              await setDoc(adminRef, {
-                uid,
-                displayName,
-                grantedBy: uid,
-                createdAt: serverTimestamp(),
-              });
-            }
-          } catch {
-            // Non-blocking if already exists
-          }
-        }
-
-        // 2. Store isolated PII email in user_private/{uid}
-        if (email) {
-          try {
-            await setDoc(
-              doc(db, 'user_private', uid),
-              {
-                uid,
-                email: truncateStr(email, 254),
-                updatedAt: serverTimestamp(),
-              },
-              { merge: false },
-            );
-          } catch {
-            // Non-fatal if unchanged
-          }
-        }
-
-        // 3. Subscribe live to user_profiles/{uid}
-        unsubProfile = onSnapshot(
-          profileRef,
-          (snap) => {
-            if (snap.exists()) {
-              setProfile(snap.data() as UserProfile);
-            }
-            setLoading(false);
-          },
-          (err) => {
-            handleFirestoreError(err, OperationType.GET, `user_profiles/${uid}`);
-          },
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Falha ao inicializar sessão.';
-        setAuthError(msg);
-        setLoading(false);
-      }
-    });
-
-    return () => {
-      unsubAuth();
-      if (unsubProfile) unsubProfile();
-    };
+    } catch (err) {
+      console.warn('[Auth] Falha ao consultar bootstrap-status:', err);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const signInWithGoogle = async () => {
+  useEffect(() => {
+    void refreshBootstrapStatus();
+  }, [refreshBootstrapStatus]);
+
+  const loginWithCredentials = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          user?: AuthenticatedSessionUser;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.user) {
+          setAuthError(data.error || 'Usuário/setor ou senha inválidos.');
+          return false;
+        }
+        setAuthToken(data.token);
+        setSessionUser(data.user);
+        setPreviewRoleState(null);
+        setPreviewSectorState(null);
+        return true;
+      } catch {
+        setAuthError('Não foi possível conectar ao servidor de autenticação.');
+        return false;
+      }
+    },
+    [],
+  );
+
+  const setupPrimaryAdmin = useCallback(async (password: string): Promise<boolean> => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
-        return;
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = (await res.json()) as {
+        token?: string;
+        user?: AuthenticatedSessionUser;
+        error?: string;
+      };
+      if (!res.ok || !data.token || !data.user) {
+        setAuthError(data.error || 'Não foi possível configurar a senha inicial.');
+        return false;
       }
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível concluir a autenticação com Google.',
-      );
+      setNeedsAdminSetup(false);
+      setAuthToken(data.token);
+      setSessionUser(data.user);
+      setPreviewRoleState(null);
+      setPreviewSectorState(null);
+      void refreshBootstrapStatus();
+      return true;
+    } catch {
+      setAuthError('Não foi possível conectar ao servidor para concluir o primeiro acesso.');
+      return false;
     }
-  };
+  }, [refreshBootstrapStatus]);
 
-  const logout = async () => {
-    setPreviewRole(null);
-    await signOut(auth);
-  };
+  const logout = useCallback(async () => {
+    setPreviewRoleState(null);
+    setPreviewSectorState(null);
+    setAuthToken(null);
+    setSessionUser(null);
+    setAuthError(null);
+    await refreshBootstrapStatus();
+  }, [refreshBootstrapStatus]);
 
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const profile = useMemo<UserProfile | null>(() => {
+    if (!sessionUser) return null;
+    return {
+      uid: sessionUser.uid,
+      username: sessionUser.username,
+      displayName: sessionUser.displayName,
+      role: sessionUser.role,
+      sector: sessionUser.sector,
+      isPrimaryAdmin: sessionUser.isPrimaryAdmin,
+      active: true,
+      tenantId: TENANT_ID,
+    };
+  }, [sessionUser]);
+
+  const isPrimaryAdmin = Boolean(sessionUser?.isPrimaryAdmin);
   const realRole: UserRole = profile?.role ?? 'visualizacao';
   const effectiveRole: UserRole =
     realRole === 'admin_pcp' && previewRole ? previewRole : realRole;
-  const permissions = ROLE_META[effectiveRole];
+  const effectiveSector: ProductionSector | null =
+    realRole === 'admin_pcp' && previewRole
+      ? previewRole === 'producao'
+        ? previewSector
+        : null
+      : resolveLinkedProductionSector(realRole, profile?.sector);
+  const isSectorLeaderView = effectiveRole === 'producao' && effectiveSector !== null;
+
+  const permissions = useMemo(() => {
+    const base = ROLE_META[effectiveRole];
+    return {
+      ...base,
+      // Exclusive access management permission strictly for Primary Admin (Amanda Zellner)
+      canManageAccess: isPrimaryAdmin && !previewRole,
+    };
+  }, [effectiveRole, isPrimaryAdmin, previewRole]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      user,
+      user: sessionUser,
       profile,
+      authToken,
+      isPrimaryAdmin,
       realRole,
       effectiveRole,
+      effectiveSector,
+      isSectorLeaderView,
       permissions,
       previewRole,
-      setPreviewRole: (r) => setPreviewRole(realRole === 'admin_pcp' ? r : null),
+      previewSector,
+      setPreviewRole: (r, sec = null) => {
+        if (realRole !== 'admin_pcp') {
+          setPreviewRoleState(null);
+          setPreviewSectorState(null);
+          return;
+        }
+        setPreviewRoleState(r);
+        setPreviewSectorState(r === 'producao' ? sec ?? null : null);
+      },
+      availableUsers,
+      needsAdminSetup,
       loading,
       authError,
-      signInWithGoogle,
+      clearAuthError,
+      refreshBootstrapStatus,
+      loginWithCredentials,
+      setupPrimaryAdmin,
       logout,
     }),
-    [user, profile, realRole, effectiveRole, permissions, previewRole, loading, authError],
+    [
+      sessionUser,
+      profile,
+      authToken,
+      isPrimaryAdmin,
+      realRole,
+      effectiveRole,
+      effectiveSector,
+      isSectorLeaderView,
+      permissions,
+      previewRole,
+      previewSector,
+      availableUsers,
+      needsAdminSetup,
+      loading,
+      authError,
+      clearAuthError,
+      refreshBootstrapStatus,
+      loginWithCredentials,
+      setupPrimaryAdmin,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

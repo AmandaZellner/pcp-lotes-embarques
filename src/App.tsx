@@ -1,34 +1,45 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  BarChart3,
   CalendarDays,
   CalendarRange,
   Eye,
+  EyeOff,
+  Factory,
+  KeyRound,
+  ListOrdered,
+  Lock,
+  LogIn,
   LogOut,
   Menu,
   ShieldCheck,
-  Truck,
+  UserRound,
   X,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePcpData } from './hooks/usePcpData';
 import { BatchScheduleModule } from './components/modules/BatchScheduleModule';
+import { WeeklyQueueModule } from './components/modules/WeeklyQueueModule';
+import { SectorScheduleModule } from './components/modules/SectorScheduleModule';
+import { SectorOperationsModule } from './components/modules/SectorOperationsModule';
 import { FactoryCalendarModule } from './components/modules/FactoryCalendarModule';
 import { ImportScheduleModule } from './components/modules/ImportScheduleModule';
-import { SpecialsControlModule } from './components/modules/SpecialsControlModule';
-import { LogisticsMatrixModule } from './components/modules/LogisticsMatrixModule';
+import { BiDashboardModule } from './components/modules/BiDashboardModule';
 import { AccessControlModal } from './components/AccessControlModal';
-import { ROLE_META, type UserRole } from './types/pcp';
 import {
-  buildCalendarWeightMap,
-  classifyUfLogistics,
-  computeBatchMetrics,
-  computeSpecialDeadline,
-  type ComputedBatchMetrics,
-} from './utils/pcpEngine';
+  PRODUCTION_SECTOR_LABELS,
+  ROLE_META,
+  type ProductionSector,
+  type UserRole,
+} from './types/pcp';
 
-type PrimaryTab = 'batches' | 'specials_logistics' | 'calendar_import';
-type SpecialsSubTab = 'specials' | 'logistics';
+type PrimaryTab =
+  | 'batches'
+  | 'weekly_queue'
+  | 'sector_schedule'
+  | 'bi_dashboard'
+  | 'calendar_import';
 type CalendarImportSubTab = 'import' | 'calendar';
 
 const SIDEBAR_TABS: Array<{
@@ -46,15 +57,29 @@ const SIDEBAR_TABS: Array<{
     icon: CalendarRange,
   },
   {
-    key: 'specials_logistics',
+    key: 'weekly_queue',
     number: '2.',
-    label: 'Especiais (Nº PES) & Embarques',
-    breadcrumb: 'Especiais (Nº PES) & Embarques',
-    icon: Truck,
+    label: 'Fila Semanal & Escala 5x2',
+    breadcrumb: 'Fila Semanal & Escala 5x2',
+    icon: ListOrdered,
+  },
+  {
+    key: 'sector_schedule',
+    number: '3.',
+    label: 'Programação por Setor',
+    breadcrumb: 'Programação por Setor',
+    icon: Factory,
+  },
+  {
+    key: 'bi_dashboard',
+    number: '4.',
+    label: 'Dashboard BI',
+    breadcrumb: 'Dashboard BI',
+    icon: BarChart3,
   },
   {
     key: 'calendar_import',
-    number: '3.',
+    number: '5.',
     label: 'Calendário & Importação',
     breadcrumb: 'Calendário & Importação',
     icon: CalendarDays,
@@ -62,44 +87,124 @@ const SIDEBAR_TABS: Array<{
 ];
 
 function LoginScreen() {
-  const { signInWithGoogle, authError } = useAuth();
-  const [signingIn, setSigningIn] = useState(false);
+  const {
+    availableUsers,
+    needsAdminSetup,
+    authError,
+    clearAuthError,
+    loginWithCredentials,
+    setupPrimaryAdmin,
+  } = useAuth();
 
-  const handleLogin = async () => {
-    setSigningIn(true);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!username && availableUsers.length > 0) {
+      setUsername(availableUsers[0].username);
+    }
+  }, [availableUsers, username]);
+
+  const handleStandardLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    clearAuthError();
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+    if (!cleanUser || !cleanPass) {
+      setLocalError('Informe o Usuário / Setor e a senha exclusiva.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      await signInWithGoogle();
+      await loginWithCredentials(cleanUser, cleanPass);
     } finally {
-      setSigningIn(false);
+      setSubmitting(false);
     }
   };
 
+  const handleFirstRunSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    clearAuthError();
+    const cleanPass = password.trim();
+    if (cleanPass.length < 6) {
+      setLocalError('Defina uma senha com pelo menos 6 caracteres para Amanda Zellner.');
+      return;
+    }
+    if (cleanPass !== confirmPassword.trim()) {
+      setLocalError('A confirmação da senha não confere.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await setupPrimaryAdmin(cleanPass);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectedQuickOption = availableUsers.some(
+    (u) => u.username.toLowerCase() === username.trim().toLowerCase(),
+  )
+    ? username.trim().toLowerCase()
+    : '';
+
+  const formatUserOptionLabel = (u: (typeof availableUsers)[number]) => {
+    const roleTag = u.isPrimaryAdmin
+      ? 'Admin Principal'
+      : u.role === 'admin_pcp'
+        ? 'Admin PCP'
+        : u.role === 'gerencia'
+          ? 'Gerência'
+          : u.role === 'producao'
+            ? `Setor ${u.sector || 'Produção'}`
+            : ROLE_META[u.role].label;
+    return `${u.displayName} (${u.username}) · ${roleTag}`;
+  };
+
+  const activeError = localError || authError;
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+      {/* Left Industrial Brand Panel */}
       <div className="lg:w-1/2 bg-slate-900 text-slate-100 p-8 sm:p-12 lg:p-16 flex flex-col justify-between">
         <div>
-          <div className="text-lg font-bold tracking-tight text-white">PCP Industrial</div>
+          <div className="inline-flex items-center gap-2 text-lg font-bold tracking-tight text-white">
+            <Factory className="w-5 h-5 text-blue-400" />
+            <span>PCP Industrial · Franco Bachot</span>
+          </div>
           <h1 className="mt-10 text-3xl sm:text-4xl font-bold tracking-tight text-white leading-tight max-w-lg">
             Programação de Lotes, Prazos &amp; Embarques
           </h1>
           <p className="mt-4 text-sm text-slate-300 leading-relaxed max-w-md">
-            Ambiente integrado de Planejamento e Controle da Produção para gestão de lotes por linha, calendário fabril em UPs (42h), itens especiais (Nº PES) e matriz logística de embarques.
+            Ambiente integrado de Planejamento e Controle da Produção para gestão de lotes por linha, calendário fabril em UPs (42h), apontamento setorial em tempo real e matriz logística de embarques.
           </p>
 
-          <div className="mt-10 border-t border-slate-800 pt-8 space-y-4 max-w-md">
-            <div className="text-xs font-semibold text-slate-400">Perfis de Acesso</div>
+          <div className="mt-10 border-t border-slate-800 pt-7 space-y-3.5 max-w-md">
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              Acesso por Usuário / Setor &amp; Senha Exclusiva
+            </div>
             <div className="space-y-2.5 text-xs text-slate-300">
               <div>
-                <span className="font-semibold text-white">Admin PCP:</span> PCP, Amanda Zellner,
-                Andrieli e Luis.
+                <span className="font-semibold text-white">Admin Principal:</span> Amanda Zellner
+                (acesso total + gestão exclusiva de senhas).
               </div>
               <div>
-                <span className="font-semibold text-white">Gerência:</span> Anderson Gomes e Ana
-                Maria.
+                <span className="font-semibold text-white">Admin PCP:</span> Andrieli e Luis
+                Gabriel (operação completa do PCP).
               </div>
               <div>
-                <span className="font-semibold text-white">Operação Setorial:</span> Compras,
-                Engenharia, Produção e Expedição.
+                <span className="font-semibold text-white">Gerência:</span> Josué, Anderson Gomes e
+                Ana Maria (visualização somente leitura).
+              </div>
+              <div>
+                <span className="font-semibold text-white">Chão de Fábrica:</span> Setor de Tampos e
+                demais setores (apontamento direto sem conta Google).
               </div>
             </div>
           </div>
@@ -110,53 +215,224 @@ function LoginScreen() {
         </div>
       </div>
 
-      <div className="lg:w-1/2 flex items-center justify-center p-8 sm:p-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg p-8 space-y-6">
-          <div>
-            <h2 className="text-xl font-semibold text-slate-900">Acesso ao Sistema PCP</h2>
-            <p className="text-sm text-slate-500 mt-1">
-              Entre com sua conta Google corporativa para acessar o sistema em tempo real.
-            </p>
-          </div>
+      {/* Right Login Card */}
+      <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-12">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg shadow-xs p-7 sm:p-8 space-y-6">
+          {needsAdminSetup ? (
+            <>
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-50 border border-blue-200 text-[11px] font-semibold text-blue-800 mb-3">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Primeiro Acesso · Configuração Inicial
+                </div>
+                <h2 className="text-xl font-semibold text-slate-900">
+                  Definir Senha de Amanda Zellner
+                </h2>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Configure a senha da Administradora Principal para liberar o sistema e definir as senhas individuais dos demais setores no painel <strong>Acessos</strong>.
+                </p>
+              </div>
 
-          {authError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
-              {authError}
-            </div>
+              {activeError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+                  {activeError}
+                </div>
+              )}
+
+              <form onSubmit={handleFirstRunSetup} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Administradora Principal
+                  </label>
+                  <div className="h-10 px-3 flex items-center justify-between bg-slate-50 border border-slate-200 rounded-md text-xs">
+                    <span className="font-semibold text-slate-900">Amanda Zellner</span>
+                    <span className="font-mono text-slate-500">amanda.zellner</span>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="setup-admin-password"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Nova Senha Principal (mín. 6 caracteres)
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="setup-admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Digite a senha exclusiva..."
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="setup-admin-confirm"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Confirmar Senha Principal
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="setup-admin-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Repita a senha..."
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  {submitting ? 'Salvando...' : 'Definir Senha e Entrar no PCP'}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div>
+                <h2 className="text-xl font-semibold text-slate-900">Acesso ao Sistema PCP</h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Selecione ou digite seu <strong>Usuário / Setor</strong> e informe sua senha exclusiva.
+                </p>
+              </div>
+
+              {activeError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+                  {activeError}
+                </div>
+              )}
+
+              <form onSubmit={handleStandardLogin} className="space-y-4">
+                {availableUsers.length > 0 && (
+                  <div>
+                    <label
+                      htmlFor="login-sector-select"
+                      className="block text-xs font-medium text-slate-700 mb-1.5"
+                    >
+                      Seleção Rápida de Usuário / Setor
+                    </label>
+                    <select
+                      id="login-sector-select"
+                      value={selectedQuickOption}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setUsername(e.target.value);
+                          setLocalError(null);
+                          clearAuthError();
+                        }
+                      }}
+                      className="w-full h-10 px-3 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="">Selecionar usuário ou setor...</option>
+                      {availableUsers.map((u) => (
+                        <option key={u.id} value={u.username}>
+                          {formatUserOptionLabel(u)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="login-username-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Usuário / Setor
+                  </label>
+                  <div className="relative">
+                    <UserRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-username-input"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      placeholder="Ex: amanda.zellner, andrieli.pcp, lider.tampos"
+                      value={username}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        setLocalError(null);
+                      }}
+                      className="w-full h-10 pl-9 pr-3 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="login-password-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Senha Exclusiva
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-password-input"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      placeholder="Digite sua senha..."
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        setLocalError(null);
+                      }}
+                      className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <LogIn className="w-4 h-4" />
+                  {submitting ? 'Validando acesso...' : 'Entrar no Sistema'}
+                </button>
+              </form>
+
+              <div className="pt-4 border-t border-slate-100 text-[11px] text-slate-500">
+                Esqueceu ou precisa criar a senha do seu setor? Solicite à Administradora Principal (<strong>Amanda Zellner</strong>).
+              </div>
+            </>
           )}
-
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={handleLogin}
-            className="w-full flex items-center justify-center gap-3 px-4 py-3 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.24-.92 2.29-1.97 3v2.49h3.18c1.86-1.71 2.93-4.24 2.93-7.24 0-.42-.04-.83-.23-1.23z"
-              />
-              <path
-                fill="currentColor"
-                d="M12.17 21c2.65 0 4.88-.88 6.5-2.38l-3.18-2.49c-.88.59-2 .94-3.32.94-2.55 0-4.72-1.72-5.49-4.04H3.39v2.56C5.01 18.81 8.33 21 12.17 21z"
-              />
-              <path
-                fill="currentColor"
-                d="M6.68 13.03a5.88 5.88 0 0 1 0-3.78V6.69H3.39a9.83 9.83 0 0 0 0 8.9l3.29-2.56z"
-              />
-              <path
-                fill="currentColor"
-                d="M12.17 5.21c1.44 0 2.74.5 3.76 1.47l2.82-2.82C17.04 2.27 14.82 1.28 12.17 1.28 8.33 1.28 5.01 3.47 3.39 6.69l3.29 2.56c.77-2.32 2.94-4.04 5.49-4.04z"
-              />
-            </svg>
-            {signingIn ? 'Autenticando...' : 'Entrar com Google'}
-          </button>
-
-          <div className="pt-4 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
-            <div>1. Programação de Lotes</div>
-            <div>2. Especiais (Nº PES) &amp; Embarques</div>
-            <div>3. Calendário &amp; Importação</div>
-          </div>
         </div>
       </div>
     </div>
@@ -167,57 +443,28 @@ function WorkspaceShell() {
   const {
     user,
     profile,
+    authToken,
+    isPrimaryAdmin,
     realRole,
     effectiveRole,
+    effectiveSector,
+    isSectorLeaderView,
     permissions,
     previewRole,
+    previewSector,
     setPreviewRole,
     loading: authLoading,
+    refreshBootstrapStatus,
     logout,
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<PrimaryTab>('batches');
-  const [specialsSubTab, setSpecialsSubTab] = useState<SpecialsSubTab>('specials');
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarImportSubTab>('import');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
+  const [importVersion, setImportVersion] = useState(0);
 
   const pcpData = usePcpData(user && profile ? user.uid : null, realRole);
-
-  const navAlerts = useMemo(() => {
-    const weightMap = buildCalendarWeightMap(pcpData.calendarExceptions);
-    const batchByCode = new Map<
-      string,
-      { batch: (typeof pcpData.batches)[number]; metrics: ComputedBatchMetrics }
-    >();
-    for (const b of pcpData.batches) {
-      batchByCode.set(b.batchCode.trim().toUpperCase(), {
-        batch: b,
-        metrics: computeBatchMetrics(b, weightMap),
-      });
-    }
-
-    let urgentSpecials = 0;
-    let missingUf = 0;
-
-    for (const it of pcpData.batchItems) {
-      if (it.isSpecial || it.pesCode || it.tipoFabricacao !== 'INTERNA') {
-        const d = computeSpecialDeadline(it, batchByCode);
-        if (d.urgency === 'vencido' || d.urgency === 'critico') {
-          urgentSpecials++;
-        }
-      }
-      const log = classifyUfLogistics(it.uf || it.nomeEstado);
-      if (log.shippingDay === 'SEM_UF') {
-        missingUf++;
-      }
-    }
-    return {
-      urgentSpecials,
-      missingUf,
-      totalSpecialsLogistics: urgentSpecials + missingUf,
-    };
-  }, [pcpData.batches, pcpData.batchItems, pcpData.calendarExceptions]);
 
   if (authLoading) {
     return (
@@ -238,6 +485,30 @@ function WorkspaceShell() {
     setActiveTab('calendar_import');
   };
 
+  const effectiveRoleDisplayLabel =
+    isSectorLeaderView && effectiveSector
+      ? `Líder de Setor · ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+      : ROLE_META[effectiveRole].label;
+
+  const previewSelectValue = previewRole
+    ? previewRole === 'producao' && previewSector
+      ? `producao:${previewSector}`
+      : previewRole
+    : 'admin_pcp';
+
+  const handlePreviewSelectChange = (rawVal: string) => {
+    if (rawVal === 'admin_pcp') {
+      setPreviewRole(null, null);
+      return;
+    }
+    if (rawVal.startsWith('producao:')) {
+      const sec = rawVal.split(':')[1] as ProductionSector;
+      setPreviewRole('producao', sec);
+      return;
+    }
+    setPreviewRole(rawVal as UserRole, null);
+  };
+
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
       <div className="px-5 py-5 border-b border-slate-800 flex items-center justify-between">
@@ -254,46 +525,58 @@ function WorkspaceShell() {
         </button>
       </div>
 
-      {/* Lean 3-Tab Navigation */}
+      {/* Navigation: Locked to Sector Operational View for Sector Leaders, Full 5-Tab Navigation for PCP */}
       <nav className="flex-1 px-3 py-5 space-y-1.5" aria-label="Menu Principal PCP">
-        {SIDEBAR_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
-          const badgeCount =
-            tab.key === 'specials_logistics' ? navAlerts.totalSpecialsLogistics : 0;
-
-          return (
+        {isSectorLeaderView && effectiveSector ? (
+          <div className="space-y-3">
+            <div className="px-3 text-[11px] font-medium text-slate-400">
+              Operação do Setor
+            </div>
             <button
-              key={tab.key}
               type="button"
-              onClick={() => {
-                setActiveTab(tab.key);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium bg-blue-700 text-white cursor-pointer"
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <Icon className="w-4 h-4 shrink-0" />
+                <Factory className="w-4 h-4 shrink-0" />
                 <span className="truncate">
-                  {tab.number} {tab.label}
+                  Setor {PRODUCTION_SECTOR_LABELS[effectiveSector]}
                 </span>
               </span>
-              {badgeCount > 0 && (
-                <span
-                  className={`font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded-sm shrink-0 ${
-                    isActive ? 'bg-blue-900 text-white' : 'bg-red-900/70 text-red-200'
-                  }`}
-                >
-                  {badgeCount}
-                </span>
-              )}
             </button>
-          );
-        })}
+            <div className="px-3 pt-2 text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80">
+              Visão dedicada de apontamento diário conectada em tempo real ao PCP. Edição de lotes, importações e metas permanece restrita ao PCP.
+            </div>
+          </div>
+        ) : (
+          SIDEBAR_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.key;
+
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.key);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {tab.number} {tab.label}
+                  </span>
+                </span>
+              </button>
+            );
+          })
+        )}
       </nav>
 
       {/* Profile & RBAC Footer */}
@@ -309,46 +592,57 @@ function WorkspaceShell() {
             </label>
             <select
               id="role-preview-select"
-              value={previewRole || 'admin_pcp'}
-              onChange={(e) => {
-                const v = e.target.value as UserRole;
-                setPreviewRole(v === 'admin_pcp' ? null : v);
-              }}
+              value={previewSelectValue}
+              onChange={(e) => handlePreviewSelectChange(e.target.value)}
               className="w-full px-2.5 py-1.5 text-xs bg-slate-800 border border-slate-700 text-slate-100 rounded-md focus:outline-none focus:border-blue-500"
             >
               <option value="admin_pcp">Admin PCP (Real)</option>
+              <option value="producao:tampos">Líder de Setor: Tampos</option>
+              <option value="producao:marcenaria">Líder de Setor: Marcenaria</option>
+              <option value="producao:montagem">Líder de Setor: Montagem</option>
+              <option value="producao:pintura">Líder de Setor: Pintura</option>
+              <option value="producao:tapecaria">Líder de Setor: Tapeçaria</option>
+              <option value="producao">Produção (Visão Geral)</option>
               <option value="gerencia">Gerência (Somente Leitura)</option>
               <option value="compras">Compras</option>
               <option value="engenharia">Engenharia</option>
-              <option value="producao">Produção</option>
               <option value="expedicao">Expedição</option>
             </select>
           </div>
         )}
 
         <div className="pt-1 space-y-0.5">
-          <div className="font-medium text-white truncate">{profile.displayName}</div>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-medium text-white truncate">{profile.displayName}</span>
+            {isPrimaryAdmin && (
+              <span className="px-1.5 py-0.2 text-[9px] font-semibold uppercase tracking-wide bg-blue-600/30 text-blue-200 border border-blue-500/40 rounded shrink-0">
+                Principal
+              </span>
+            )}
+          </div>
           <div className="text-[11px] text-slate-400">
-            {ROLE_META[effectiveRole].label}
+            {effectiveRoleDisplayLabel}
             {previewRole ? ' (simulação)' : ''}
           </div>
         </div>
 
         <div className="flex items-center gap-2 pt-1">
-          {realRole === 'admin_pcp' && (
+          {isPrimaryAdmin && (
             <button
               type="button"
               onClick={() => setAccessModalOpen(true)}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-100 bg-blue-700/80 hover:bg-blue-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <KeyRound className="w-3.5 h-3.5" />
               Acessos
             </button>
           )}
           <button
             type="button"
             onClick={logout}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            className={`${
+              isPrimaryAdmin ? '' : 'flex-1'
+            } inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap`}
           >
             <LogOut className="w-3.5 h-3.5" />
             Sair
@@ -361,13 +655,13 @@ function WorkspaceShell() {
   return (
     <div className="min-h-screen bg-slate-50 flex">
       {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 bg-slate-900 text-slate-100 fixed inset-y-0 left-0 z-30">
+      <aside className="no-print hidden lg:block w-64 shrink-0 bg-slate-900 text-slate-100 fixed inset-y-0 left-0 z-30">
         {renderSidebarContent()}
       </aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
+        <div className="no-print fixed inset-0 z-40 lg:hidden flex">
           <div
             className="fixed inset-0 bg-slate-900/60"
             onClick={() => setMobileMenuOpen(false)}
@@ -379,9 +673,15 @@ function WorkspaceShell() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Clean Minimal Top Bar */}
-        <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+      <div className="flex-1 lg:pl-64 print:pl-0 flex flex-col min-w-0">
+        {/* Clean Minimal Top Bar (hidden on desktop for Dashboard BI and Programação de Lotes to maximize viewport density) */}
+        <header
+          className={`no-print sticky top-0 z-20 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4 ${
+            !isSectorLeaderView && (activeTab === 'bi_dashboard' || activeTab === 'batches')
+              ? 'lg:hidden h-12'
+              : ''
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -392,10 +692,12 @@ function WorkspaceShell() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-xs text-slate-500 truncate">
-              <span>PCP</span>
+              <span>{isSectorLeaderView ? 'Produção' : 'PCP'}</span>
               <span aria-hidden="true">/</span>
               <span className="text-slate-900 font-medium truncate">
-                {currentTabMeta.breadcrumb}
+                {isSectorLeaderView && effectiveSector
+                  ? `Operação · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+                  : currentTabMeta.breadcrumb}
               </span>
             </div>
           </div>
@@ -404,106 +706,152 @@ function WorkspaceShell() {
             {previewRole && (
               <button
                 type="button"
-                onClick={() => setPreviewRole(null)}
+                onClick={() => setPreviewRole(null, null)}
                 className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap"
               >
-                Sair da simulação ({ROLE_META[previewRole].label})
+                Sair da simulação ({effectiveRoleDisplayLabel})
               </button>
             )}
             <span className="hidden sm:inline text-xs text-slate-500">
-              {profile.displayName} · {ROLE_META[effectiveRole].label}
+              {profile.displayName} · {effectiveRoleDisplayLabel}
             </span>
           </div>
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 p-5 sm:p-7 lg:p-8 max-w-[1520px] w-full mx-auto">
-          {/* TAB 1: Programação de Lotes */}
-          {activeTab === 'batches' && (
-            <BatchScheduleModule
+        <main
+          className={`flex-1 print:p-0 w-full mx-auto ${
+            isSectorLeaderView
+              ? 'px-4 py-4 sm:px-6 lg:px-7 lg:py-5 max-w-[1620px]'
+              : activeTab === 'bi_dashboard'
+                ? 'px-3.5 py-2.5 sm:px-4 sm:py-3 lg:px-5 lg:py-3 max-w-[1680px]'
+                : activeTab === 'batches'
+                  ? 'px-4 py-3.5 sm:px-6 lg:px-7 lg:py-4 max-w-[1560px]'
+                  : 'p-5 sm:p-7 lg:p-8 max-w-[1520px]'
+          }`}
+        >
+          {isSectorLeaderView && effectiveSector ? (
+            <SectorOperationsModule
+              sector={effectiveSector}
               batches={pcpData.batches}
               batchItems={pcpData.batchItems}
+              specialDeadlines={pcpData.specialDeadlines}
               calendarExceptions={pcpData.calendarExceptions}
-              canManage={permissions.canManageBatches}
+              productRoutings={pcpData.productRoutings}
+              canEdit={permissions.canEditProduction}
+              userName={profile.displayName}
               loading={pcpData.loadingData}
-              onSaveBatch={pcpData.saveBatch}
-              onDeleteBatch={pcpData.deleteBatch}
-              onSeedBatches={pcpData.seedInitialBatches}
+              onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
+              onLogSectorProduction={pcpData.logSectorProduction}
+              onReportSectorOccurrence={pcpData.reportSectorOccurrence}
+              onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
+              onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+            />
+          ) : (
+            <>
+              {/* TAB 1: Programação de Lotes */}
+              {activeTab === 'batches' && (
+                <BatchScheduleModule
+                  batches={pcpData.batches}
+                  batchItems={pcpData.batchItems}
+                  specialDeadlines={pcpData.specialDeadlines}
+                  calendarExceptions={pcpData.calendarExceptions}
+                  goalSettings={pcpData.goalSettings}
+                  canManage={permissions.canManageBatches}
+                  canEditRealized={permissions.canManageBatches || permissions.canEditProduction}
+                  loading={pcpData.loadingData}
+                  onSaveGoalSettings={pcpData.saveGoalSettings}
+                  onSaveBatch={pcpData.saveBatch}
+                  onUpdateBatchRealized={pcpData.updateBatchRealized}
+                  onDeleteBatch={pcpData.deleteBatch}
+                  onSeedBatches={pcpData.seedInitialBatches}
+                  onSaveSpecialDeadline={pcpData.saveSpecialDeadline}
+                  onBulkSaveSpecialDeadlines={pcpData.bulkSaveSpecialDeadlines}
+                  onDeleteSpecialDeadline={pcpData.deleteSpecialDeadline}
+                  onGoToImport={handleGoToImport}
+                />
+              )}
+
+              {/* TAB 2: Fila Semanal & Escala 5x2 */}
+              {activeTab === 'weekly_queue' && (
+                <WeeklyQueueModule
+                  batches={pcpData.batches}
+                  batchItems={pcpData.batchItems}
+                  specialDeadlines={pcpData.specialDeadlines}
+                  calendarExceptions={pcpData.calendarExceptions}
+                  productRoutings={pcpData.productRoutings}
+                  importVersion={importVersion}
+                  canReorder={permissions.canManageBatches || permissions.canEditProduction}
+                  canUpdateStatus={
+                    permissions.canManageBatches ||
+                    permissions.canEditProduction ||
+                    permissions.canEditShipping
+                  }
+                  canEditLaminado={
+                    permissions.canManageBatches ||
+                    permissions.canEditProduction ||
+                    permissions.canEditSpecialsEngenharia ||
+                    permissions.canEditSpecialsCompras ||
+                    permissions.canEditShipping
+                  }
+                  isAdmin={effectiveRole === 'admin_pcp'}
+                  loading={pcpData.loadingData}
+                  onUpdateQueueItem={pcpData.updateQueueItem}
+                  onReorderQueueItems={pcpData.reorderQueueItems}
+                  onUpdateStageProgress={pcpData.updateItemStageProgress}
+                  onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+                  onUpdateItemMovement={pcpData.updateItemMovementFlags}
+                  onCancelOrderByNumber={pcpData.cancelOrderByNumber}
+                />
+              )}
+
+              {/* TAB 3: Programação por Setor */}
+              {activeTab === 'sector_schedule' && (
+                <SectorScheduleModule
+                  batches={pcpData.batches}
+                  batchItems={pcpData.batchItems}
+                  specialDeadlines={pcpData.specialDeadlines}
+                  calendarExceptions={pcpData.calendarExceptions}
+                  productRoutings={pcpData.productRoutings}
+                  importVersion={importVersion}
+                  canUpdateStatus={
+                    permissions.canManageBatches ||
+                    permissions.canEditProduction ||
+                    permissions.canEditShipping
+                  }
+                  canEditLaminado={
+                    permissions.canManageBatches ||
+                    permissions.canEditProduction ||
+                    permissions.canEditSpecialsEngenharia ||
+                    permissions.canEditSpecialsCompras ||
+                    permissions.canEditShipping
+                  }
+                  isAdmin={effectiveRole === 'admin_pcp'}
+                  userName={profile.displayName}
+                  loading={pcpData.loadingData}
+                  onUpdateStageProgress={pcpData.updateItemStageProgress}
+                  onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+                  onUpdateItemMovement={pcpData.updateItemMovementFlags}
+                  onCancelOrderByNumber={pcpData.cancelOrderByNumber}
+                  onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
+                  onLogSectorProduction={pcpData.logSectorProduction}
+                  onReportSectorOccurrence={pcpData.reportSectorOccurrence}
+                  onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
+                />
+              )}
+
+          {/* TAB 4: Dashboard BI */}
+          {activeTab === 'bi_dashboard' && (
+            <BiDashboardModule
+              batches={pcpData.batches}
+              batchItems={pcpData.batchItems}
+              productRoutings={pcpData.productRoutings}
+              loading={pcpData.loadingData}
               onGoToImport={handleGoToImport}
             />
           )}
 
-          {/* TAB 2: Especiais (Nº PES) & Embarques (2 internal sub-tabs) */}
-          {activeTab === 'specials_logistics' && (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                <h1 className="text-xl font-semibold text-slate-900 tracking-tight">
-                  Especiais (Nº PES) &amp; Embarques
-                </h1>
-
-                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setSpecialsSubTab('specials')}
-                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      specialsSubTab === 'specials'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Itens Nº PES &amp; Terceiros
-                    {navAlerts.urgentSpecials > 0 && (
-                      <span className="ml-1.5 font-mono text-[11px] text-red-700">
-                        ({navAlerts.urgentSpecials})
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSpecialsSubTab('logistics')}
-                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      specialsSubTab === 'logistics'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Matriz de Embarque (Seg / Ter / Qui)
-                    {navAlerts.missingUf > 0 && (
-                      <span className="ml-1.5 font-mono text-[11px] text-red-700">
-                        ({navAlerts.missingUf} sem UF)
-                      </span>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {specialsSubTab === 'specials' ? (
-                <SpecialsControlModule
-                  batches={pcpData.batches}
-                  batchItems={pcpData.batchItems}
-                  calendarExceptions={pcpData.calendarExceptions}
-                  effectiveRole={effectiveRole}
-                  canEditEngenharia={permissions.canEditSpecialsEngenharia}
-                  canEditCompras={permissions.canEditSpecialsCompras}
-                  canEditProduction={permissions.canEditProduction}
-                  loading={pcpData.loadingData}
-                  onUpdateSpecial={pcpData.updateSpecialItem}
-                />
-              ) : (
-                <LogisticsMatrixModule
-                  batches={pcpData.batches}
-                  batchItems={pcpData.batchItems}
-                  calendarExceptions={pcpData.calendarExceptions}
-                  effectiveRole={effectiveRole}
-                  canEditShipping={permissions.canEditShipping}
-                  loading={pcpData.loadingData}
-                  onUpdateShipping={pcpData.updateShippingItem}
-                />
-              )}
-            </div>
-          )}
-
-          {/* TAB 3: Calendário & Importação (2 internal sub-tabs) */}
+          {/* TAB 5: Calendário & Importação (2 internal sub-tabs) */}
           {activeTab === 'calendar_import' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
@@ -542,10 +890,14 @@ function WorkspaceShell() {
                   batches={pcpData.batches}
                   batchItems={pcpData.batchItems}
                   calendarExceptions={pcpData.calendarExceptions}
+                  goalSettings={pcpData.goalSettings}
                   canImport={permissions.canImportSpreadsheet}
                   loading={pcpData.loadingData}
                   onImportRows={pcpData.importBatchItemsChunked}
+                  onImportSuccess={() => setImportVersion((v) => v + 1)}
+                  onGoToWeeklyQueue={() => setActiveTab('weekly_queue')}
                   onDeleteItem={pcpData.deleteBatchItem}
+                  onClearAllItems={pcpData.clearAllBatchItems}
                 />
               ) : (
                 <FactoryCalendarModule
@@ -561,21 +913,22 @@ function WorkspaceShell() {
               )}
             </div>
           )}
+            </>
+          )}
         </main>
       </div>
 
-      {/* RBAC Access Control Modal */}
-      <AccessControlModal
-        open={accessModalOpen}
-        onClose={() => setAccessModalOpen(false)}
-        userProfiles={pcpData.userProfiles}
-        roleDirectory={pcpData.roleDirectory}
-        currentUid={user.uid}
-        onUpdateUserRole={pcpData.updateUserRole}
-        onSaveDirectoryEntry={pcpData.saveRoleDirectoryEntry}
-        onDeleteDirectoryEntry={pcpData.deleteRoleDirectoryEntry}
-        onSeedDefaultDirectory={pcpData.seedDefaultStaffDirectory}
-      />
+      {/* Gestão de Senhas & Acessos por Setor (Exclusivo Amanda Zellner) */}
+      {isPrimaryAdmin && authToken && (
+        <AccessControlModal
+          open={accessModalOpen}
+          onClose={() => setAccessModalOpen(false)}
+          authToken={authToken}
+          onAccessesChanged={() => {
+            void refreshBootstrapStatus();
+          }}
+        />
+      )}
     </div>
   );
 }

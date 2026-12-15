@@ -11,6 +11,13 @@ export type UserRole =
 
 export type BatchStatus = 'planejado' | 'programado' | 'em_producao' | 'expedido' | 'encerrado';
 
+export type BatchCategory =
+  | 'regular'
+  | 'estoque'
+  | 'especial'
+  | 'terceirizados_zeall'
+  | 'assistencia';
+
 export type CalendarExceptionType =
   | 'feriado'
   | 'ferias_coletivas'
@@ -34,6 +41,102 @@ export type ShippingStatus = 'pendente' | 'separado' | 'carregado' | 'embarcado'
 
 export type ShippingDay = 'SEGUNDA' | 'TERCA' | 'QUINTA' | 'SEM_UF';
 
+export type QueueStatus = 'na_fila' | 'em_producao' | 'pronto_embalado' | 'embarcado';
+
+export type SpecialDeadlineSource = 'manual' | 'planilha';
+
+export type ProductionSector =
+  | 'marcenaria'
+  | 'tampos'
+  | 'montagem'
+  | 'pintura'
+  | 'tapecaria'
+  | 'expedicao'
+  | 'almoxarifado';
+
+export type RoutingStepCode = 'A' | 'B' | 'C' | 'D' | 'E';
+
+export type StageStatus = 'pendente' | 'em_andamento' | 'concluido';
+
+export type SectorOperationStatus =
+  | 'na_fila'
+  | 'em_producao'
+  | 'aguardando_mp'
+  | 'enviado_pintura'
+  | 'enviado_montagem'
+  | 'concluido';
+
+export type SectorOccurrenceReason =
+  | 'falta_materia_prima'
+  | 'manutencao_maquina'
+  | 'material_especial_gabarito'
+  | 'capacidade_operador'
+  | 'outro';
+
+export interface SectorProductionLogEntry {
+  id: string;
+  at: string; // ISO datetime
+  userUid: string;
+  userName: string;
+  producedQty: number;
+  reworkQty: number;
+  scrapQty: number;
+  reason: string;
+  resultingStatus: SectorOperationStatus;
+}
+
+export interface SectorOccurrenceRecord {
+  active: boolean;
+  reason: SectorOccurrenceReason;
+  reasonLabel: string;
+  notes: string;
+  reportedAt: string; // ISO datetime
+  reportedByUid: string;
+  reportedByName: string;
+  resolvedAt?: string;
+  resolvedByName?: string;
+}
+
+export interface SectorOperationState {
+  status: SectorOperationStatus;
+  producedQty: number;
+  reworkQty: number;
+  scrapQty: number;
+  missingMaterialNote?: string;
+  missingMaterialReportedAt?: string;
+  missingMaterialReportedBy?: string;
+  occurrence?: SectorOccurrenceRecord;
+  logs?: SectorProductionLogEntry[];
+  updatedAt?: string;
+  updatedByUid?: string;
+  updatedByName?: string;
+}
+
+export interface RoutingStage {
+  key: string; // e.g. 'A_tampos', 'A_montagem', 'B_pintura', 'C_expedicao'
+  etapa: RoutingStepCode;
+  sector: ProductionSector;
+  subAssembly: string; // e.g. 'Tampo', 'Base Montagem', 'Caixa Marcenaria'
+  parallel: boolean;
+}
+
+export interface ProductRouting {
+  id: string; // sanitized uppercase productCode
+  productCode: string;
+  description: string;
+  etapaA: string;
+  etapaB: string;
+  etapaC: string;
+  etapaD: string;
+  etapaE?: string;
+  routingStages: RoutingStage[];
+  tenantId: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface ProductionBatch {
   id: string;
   batchCode: string;
@@ -55,8 +158,42 @@ export interface ProductionBatch {
   line2ExpEnd?: string; // YYYY-MM-DD (optional override)
   line2PieceGoal?: number;
   line2UpGoal?: number;
+  realizedPieces?: number;
+  realizedUps?: number;
+  linkedMainBatchCode?: string; // Final 4 (Especial) e Final 6 (Terc. Zeall) -> Lote Principal Final 1
   notes: string;
   status: BatchStatus;
+  tenantId: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PcpGoalSettings {
+  regularPieceGoal: number;
+  regularUpGoal: number;
+  assistancePieceGoal: number;
+  assistanceUpGoal: number;
+}
+
+export const DEFAULT_PCP_GOAL_SETTINGS: PcpGoalSettings = {
+  regularPieceGoal: 3000,
+  regularUpGoal: 4200,
+  assistancePieceGoal: 0,
+  assistanceUpGoal: 0,
+};
+
+export interface BatchSpecialDeadline {
+  id: string;
+  batchCode: string;
+  pedido: string;
+  specialLoadDate: string; // YYYY-MM-DD
+  specialLoadWeekLabel: string; // e.g. Semana 23/11
+  category: string; // e.g. LINHA TURBO – NOVO CONCEITO
+  productionBookPage: string; // e.g. 5, 18, 13
+  source: SpecialDeadlineSource;
+  notes: string;
   tenantId: string;
   createdBy: string;
   updatedBy: string;
@@ -88,6 +225,7 @@ export interface BatchItem {
   tipoLote: string;
   tipoProduto: string;
   grupoProdutos: string;
+  linha?: string;
   tipoFabricacao: FabricationType;
   quantidade: number;
   pedidoClienteRep: string;
@@ -100,6 +238,12 @@ export interface BatchItem {
   observacoes: string;
   descricaoPintura: string;
   opcionais: string;
+  laminadoAp?: string;
+  statusPlanilha?: string;
+  isAnticipated?: boolean;
+  isCancelled?: boolean;
+  replacesOrder?: string;
+  cancellationNote?: string;
   valorTotalItem: number;
   upUnitaria: number;
   upTotal: number;
@@ -116,6 +260,16 @@ export interface BatchItem {
   productionStatus: ProductionStatus;
   shippingStatus: ShippingStatus;
   shippingNotes: string;
+  queueOrder?: number;
+  queueStatus?: QueueStatus;
+  etapaA?: string;
+  etapaB?: string;
+  etapaC?: string;
+  etapaD?: string;
+  etapaE?: string;
+  routingStages?: RoutingStage[];
+  stageProgress?: Record<string, StageStatus>;
+  sectorOperations?: Partial<Record<ProductionSector, SectorOperationState>>;
   tenantId: string;
   createdBy: string;
   updatedBy: string;
@@ -125,13 +279,31 @@ export interface BatchItem {
 
 export interface UserProfile {
   uid: string;
+  username?: string;
   displayName: string;
   role: UserRole;
   sector: string;
+  isPrimaryAdmin?: boolean;
   active: boolean;
   tenantId: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface PublicSectorUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: Exclude<UserRole, 'visualizacao'>;
+  sector: string;
+  isPrimaryAdmin: boolean;
+  active: boolean;
+  passwordConfigured: boolean;
+}
+
+export interface SectorAccessRecord extends PublicSectorUser {
+  passwordPreview?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface RoleDirectoryEntry {
@@ -216,9 +388,9 @@ export const ROLE_META: Record<
     canManageAccess: false,
   },
   producao: {
-    label: 'Produção',
+    label: 'Produção / Líder de Setor',
     sector: 'Produção',
-    summary: 'Visualização geral + atualização de liberação e andamento fabril dos itens.',
+    summary: 'Visão operacional dedicada do setor vinculado (ex: Tampos) com apontamento diário, status e ocorrências.',
     canManageBatches: false,
     canManageCalendar: false,
     canImportSpreadsheet: false,
@@ -279,6 +451,129 @@ export const BATCH_STATUS_LABELS: Record<BatchStatus, string> = {
   encerrado: 'Encerrado',
 };
 
+export const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
+  na_fila: 'Na Fila',
+  em_producao: 'Em Produção',
+  pronto_embalado: 'Pronto / Embalado',
+  embarcado: 'Concluído / Expedido',
+};
+
+export const PRODUCTION_SECTORS: ProductionSector[] = [
+  'marcenaria',
+  'tampos',
+  'montagem',
+  'pintura',
+  'tapecaria',
+  'expedicao',
+];
+
+export const ALL_ROUTING_SECTORS: ProductionSector[] = [
+  ...PRODUCTION_SECTORS,
+  'almoxarifado',
+];
+
+export const PRODUCTION_SECTOR_LABELS: Record<ProductionSector, string> = {
+  marcenaria: 'Marcenaria',
+  tampos: 'Tampos',
+  montagem: 'Montagem',
+  pintura: 'Pintura',
+  tapecaria: 'Tapeçaria',
+  expedicao: 'Expedição',
+  almoxarifado: 'Almoxarifado',
+};
+
+export const PRODUCTION_SECTOR_SHORT_LABELS: Record<ProductionSector, string> = {
+  marcenaria: 'Marc.',
+  tampos: 'Tampos',
+  montagem: 'Mont.',
+  pintura: 'Pint.',
+  tapecaria: 'Tapeç.',
+  expedicao: 'Exped.',
+  almoxarifado: 'Almox.',
+};
+
+export const STAGE_STATUS_LABELS: Record<StageStatus, string> = {
+  pendente: 'Pendente',
+  em_andamento: 'Em Andamento',
+  concluido: 'Concluído',
+};
+
+export const SPECIAL_DEADLINE_CATEGORIES: string[] = [
+  'LINHA TURBO – NOVO CONCEITO',
+  'LINHA TURBO – ZEALL',
+  'PEDIDO SR. ALBERTO',
+  'SUBSTITUIÇÃO DE PEDIDO CANCELADO',
+  'EMBARQUE ANTECIPADO',
+];
+
+export const PRIMARY_ADMIN_USERNAME = 'amanda.zellner';
+
+export const DEFAULT_SECTOR_ACCESSES: Array<{
+  username: string;
+  displayName: string;
+  role: Exclude<UserRole, 'visualizacao'>;
+  sector: string;
+  isPrimaryAdmin: boolean;
+  description: string;
+}> = [
+  {
+    username: 'amanda.zellner',
+    displayName: 'Amanda Zellner',
+    role: 'admin_pcp',
+    sector: 'PCP',
+    isPrimaryAdmin: true,
+    description: 'Administradora Principal · Acesso total e exclusiva gestão de senhas',
+  },
+  {
+    username: 'andrieli.pcp',
+    displayName: 'Andrieli',
+    role: 'admin_pcp',
+    sector: 'PCP',
+    isPrimaryAdmin: false,
+    description: 'Admin PCP · Acesso completo de operação no app',
+  },
+  {
+    username: 'luis.pcp',
+    displayName: 'Luis Gabriel',
+    role: 'admin_pcp',
+    sector: 'PCP',
+    isPrimaryAdmin: false,
+    description: 'Admin PCP · Acesso completo de operação no app',
+  },
+  {
+    username: 'josue',
+    displayName: 'Josué',
+    role: 'gerencia',
+    sector: 'Gerência',
+    isPrimaryAdmin: false,
+    description: 'Gerência · Visualização completa em modo somente leitura',
+  },
+  {
+    username: 'anderson.fabrica',
+    displayName: 'Anderson Gomes',
+    role: 'gerencia',
+    sector: 'Gerência',
+    isPrimaryAdmin: false,
+    description: 'Gerência · Visualização completa em modo somente leitura',
+  },
+  {
+    username: 'anamaria',
+    displayName: 'Ana Maria',
+    role: 'gerencia',
+    sector: 'Gerência',
+    isPrimaryAdmin: false,
+    description: 'Gerência · Visualização completa em modo somente leitura',
+  },
+  {
+    username: 'lider.tampos',
+    displayName: 'Setor de Tampos',
+    role: 'producao',
+    sector: 'Tampos',
+    isPrimaryAdmin: false,
+    description: 'Líder de Setor: Tampos · Programação exclusiva do setor, status, apontamento e ocorrências',
+  },
+];
+
 export const DEFAULT_STAFF_DIRECTORY: Array<{
   memberName: string;
   defaultEmail: string;
@@ -288,14 +583,134 @@ export const DEFAULT_STAFF_DIRECTORY: Array<{
   { memberName: 'PCP', defaultEmail: 'pcp@francobachot.com.br', role: 'admin_pcp', sector: 'PCP' },
   { memberName: 'Amanda Zellner', defaultEmail: 'amanda.zellner@francobachot.com.br', role: 'admin_pcp', sector: 'PCP' },
   { memberName: 'Andrieli', defaultEmail: 'andrieli@francobachot.com.br', role: 'admin_pcp', sector: 'PCP' },
-  { memberName: 'Luis', defaultEmail: 'luis@francobachot.com.br', role: 'admin_pcp', sector: 'PCP' },
+  { memberName: 'Luis Gabriel', defaultEmail: 'luis@francobachot.com.br', role: 'admin_pcp', sector: 'PCP' },
+  { memberName: 'Josué', defaultEmail: 'josue@francobachot.com.br', role: 'gerencia', sector: 'Gerência' },
   { memberName: 'Anderson Gomes', defaultEmail: 'anderson.gomes@francobachot.com.br', role: 'gerencia', sector: 'Gerência' },
   { memberName: 'Ana Maria', defaultEmail: 'ana.maria@francobachot.com.br', role: 'gerencia', sector: 'Gerência' },
-  { memberName: 'Equipe Compras', defaultEmail: 'compras@francobachot.com.br', role: 'compras', sector: 'Compras' },
-  { memberName: 'Equipe Engenharia', defaultEmail: 'engenharia@francobachot.com.br', role: 'engenharia', sector: 'Engenharia' },
-  { memberName: 'Equipe Produção', defaultEmail: 'producao@francobachot.com.br', role: 'producao', sector: 'Produção' },
-  { memberName: 'Equipe Expedição', defaultEmail: 'expedicao@francobachot.com.br', role: 'expedicao', sector: 'Expedição' },
+  { memberName: 'Líder Tampos', defaultEmail: 'tampos@francobachot.com.br', role: 'producao', sector: 'Tampos' },
 ];
+
+export const SECTOR_LEADER_OPTIONS: Array<{
+  sector: ProductionSector;
+  label: string;
+}> = [
+  { sector: 'tampos', label: 'Tampos' },
+  { sector: 'marcenaria', label: 'Marcenaria' },
+  { sector: 'montagem', label: 'Montagem' },
+  { sector: 'pintura', label: 'Pintura' },
+  { sector: 'tapecaria', label: 'Tapeçaria' },
+  { sector: 'almoxarifado', label: 'Almoxarifado' },
+  { sector: 'expedicao', label: 'Expedição' },
+];
+
+export function resolveLinkedProductionSector(
+  role: UserRole,
+  sectorRaw?: string | null,
+): ProductionSector | null {
+  if (role !== 'producao') return null;
+  const norm = String(sectorRaw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (!norm || norm === 'producao' || norm === 'todos' || norm === 'geral') return null;
+  if (norm.includes('tampo')) return 'tampos';
+  if (norm.includes('marcen')) return 'marcenaria';
+  if (norm.includes('montag')) return 'montagem';
+  if (norm.includes('pintur')) return 'pintura';
+  if (norm.includes('tapec')) return 'tapecaria';
+  if (norm.includes('almox')) return 'almoxarifado';
+  if (norm.includes('exped')) return 'expedicao';
+  return null;
+}
+
+export const SECTOR_OPERATION_STATUS_LABELS: Record<SectorOperationStatus, string> = {
+  na_fila: 'Na Fila',
+  em_producao: 'Em Produção',
+  aguardando_mp: 'Aguardando Matéria-Prima',
+  enviado_pintura: 'Enviado para Pintura',
+  enviado_montagem: 'Enviado para Montagem',
+  concluido: 'Concluído / Enviado',
+};
+
+export const SECTOR_OPERATION_STATUS_SHORT_LABELS: Record<SectorOperationStatus, string> = {
+  na_fila: 'Na Fila',
+  em_producao: 'Em Produção',
+  aguardando_mp: 'Aguardando MP',
+  enviado_pintura: 'Env. Pintura',
+  enviado_montagem: 'Env. Montagem',
+  concluido: 'Concluído',
+};
+
+export function getSectorStatusOptions(sector: ProductionSector): SectorOperationStatus[] {
+  if (sector === 'tampos') {
+    return ['na_fila', 'em_producao', 'enviado_pintura', 'enviado_montagem', 'aguardando_mp'];
+  }
+  if (sector === 'marcenaria') {
+    return ['na_fila', 'em_producao', 'enviado_pintura', 'enviado_montagem', 'aguardando_mp', 'concluido'];
+  }
+  return ['na_fila', 'em_producao', 'aguardando_mp', 'concluido'];
+}
+
+export function isSectorOpCompleted(status: SectorOperationStatus): boolean {
+  return status === 'enviado_pintura' || status === 'enviado_montagem' || status === 'concluido';
+}
+
+export function sectorOpStatusToStageStatus(status: SectorOperationStatus): StageStatus {
+  if (isSectorOpCompleted(status)) return 'concluido';
+  if (status === 'em_producao' || status === 'aguardando_mp') return 'em_andamento';
+  return 'pendente';
+}
+
+export const SECTOR_OCCURRENCE_REASONS: Array<{
+  value: SectorOccurrenceReason;
+  label: string;
+}> = [
+  { value: 'falta_materia_prima', label: 'Falta de matéria-prima' },
+  { value: 'manutencao_maquina', label: 'Manutenção / Máquina parada' },
+  { value: 'material_especial_gabarito', label: 'Material especial / Gabarito pendente' },
+  { value: 'capacidade_operador', label: 'Capacidade / Falta de operador' },
+  { value: 'outro', label: 'Outro' },
+];
+
+export const MISSING_MATERIAL_SUGGESTIONS: string[] = [
+  'Laminado AP',
+  'MDF',
+  'Cola',
+  'Fita de Borda',
+  'Compensado / Madeira',
+  'Ferragem / Insumo',
+];
+
+export function getActiveItemOccurrences(
+  item?: BatchItem | null,
+): Array<{ sector: ProductionSector; occurrence: SectorOccurrenceRecord }> {
+  if (!item?.sectorOperations) return [];
+  const list: Array<{ sector: ProductionSector; occurrence: SectorOccurrenceRecord }> = [];
+  for (const [sec, op] of Object.entries(item.sectorOperations) as Array<
+    [ProductionSector, SectorOperationState | undefined]
+  >) {
+    if (op?.occurrence?.active) {
+      list.push({ sector: sec, occurrence: op.occurrence });
+    }
+  }
+  return list;
+}
+
+export function getActiveMissingMaterialAlerts(
+  item?: BatchItem | null,
+): Array<{ sector: ProductionSector; note: string }> {
+  if (!item?.sectorOperations) return [];
+  const list: Array<{ sector: ProductionSector; note: string }> = [];
+  for (const [sec, op] of Object.entries(item.sectorOperations) as Array<
+    [ProductionSector, SectorOperationState | undefined]
+  >) {
+    if (op?.status === 'aguardando_mp' && op.missingMaterialNote) {
+      list.push({ sector: sec, note: op.missingMaterialNote });
+    }
+  }
+  return list;
+}
 
 export function sanitizeDocId(raw: string): string {
   const cleaned = raw
@@ -312,6 +727,17 @@ export function emailToSlug(email: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '_')
     .slice(0, 128);
+}
+
+export function usernameToSlug(username: string): string {
+  return username
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
 }
 
 export function truncateStr(val: unknown, maxLen: number): string {

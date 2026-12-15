@@ -18,7 +18,9 @@ import {
   formatCurrencyBRL,
   formatDecimal,
   formatInt,
+  getPrimaryOrderNumber,
   getProductLineShort,
+  getSecondaryInternalOrder,
   VALID_UFS,
   type ComputedBatchMetrics,
 } from '../../utils/pcpEngine';
@@ -51,8 +53,8 @@ const DAY_CONFIG: Array<{
   {
     day: 'SEGUNDA',
     title: 'Segunda-feira',
-    ufsText: 'SP · AC · AM · AP · RO · RR · TO',
-    redespachoNote: 'REDESPACHO: AC, AM, AP, RO, RR, TO',
+    ufsText: 'SP · AC · AM · AP · PA · RO · RR · TO',
+    redespachoNote: 'REDESPACHO: AC, AM, AP, PA, RO, RR, TO',
   },
   {
     day: 'TERCA',
@@ -63,8 +65,8 @@ const DAY_CONFIG: Array<{
   {
     day: 'QUINTA',
     title: 'Quinta-feira',
-    ufsText: 'ES · MG · RJ · DF · GO · MT · MS · AL · BA · CE · MA · PB · PE · PI · RN · SE · PA',
-    redespachoNote: 'REDESPACHO: PA',
+    ufsText: 'ES · MG · RJ · DF · GO · MT · MS · AL · BA · CE · MA · PB · PE · PI · RN · SE',
+    redespachoNote: 'Sudeste, Centro-Oeste e Nordeste',
   },
 ];
 
@@ -241,11 +243,19 @@ export function LogisticsMatrixModule({
               >
                 <div className="space-y-0.5">
                   <div className="font-mono font-semibold text-slate-900">
-                    Lote {item.lote} · Ped. {item.pedido || '—'} · ISN {item.isnItemLote}
+                    Lote {item.lote} · Ped. {getPrimaryOrderNumber(item) || '—'}
+                    {getSecondaryInternalOrder(item) && (
+                      <span className="font-normal text-slate-400">
+                        {' '}
+                        (Int. {getSecondaryInternalOrder(item)})
+                      </span>
+                    )}{' '}
+                    · ISN {item.isnItemLote}
                   </div>
                   <div className="text-slate-600">
-                    {item.pedidoClienteRep || item.codCliente} — {item.descricao} (
-                    {formatInt(item.quantidade)} pçs · {formatDecimal(item.upTotal, 1)} UP)
+                    {item.codCliente ? `${item.codCliente} — ` : ''}
+                    {item.descricao} ({formatInt(item.quantidade)} pçs ·{' '}
+                    {formatDecimal(item.upTotal, 1)} UP)
                   </div>
                 </div>
                 {canEditShipping ? (
@@ -255,7 +265,7 @@ export function LogisticsMatrixModule({
                       onChange={(e) =>
                         setUfDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
                       }
-                      aria-label={`Selecionar UF para pedido ${item.pedido}`}
+                      aria-label={`Selecionar UF para pedido ${getPrimaryOrderNumber(item)}`}
                       className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
                     >
                       <option value="">Selecionar UF...</option>
@@ -351,7 +361,7 @@ export function LogisticsMatrixModule({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar pedido, cliente, UF, lote..."
+              placeholder="Buscar pedido cliente/rep, UF, lote, produto..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -500,11 +510,18 @@ export function LogisticsMatrixModule({
                       </td>
 
                       <td className="py-2.5 px-3 align-top max-w-[280px]">
-                        <div className="font-medium text-slate-900">
-                          <span className="font-mono text-slate-600 mr-1.5">
-                            Ped. {item.pedido || '—'}
+                        <div className="font-medium text-slate-900 flex items-baseline gap-1.5 flex-wrap">
+                          <span className="font-mono font-semibold text-slate-900">
+                            {getPrimaryOrderNumber(item) || '—'}
                           </span>
-                          {item.pedidoClienteRep || item.codCliente}
+                          {getSecondaryInternalOrder(item) && (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              Int. {getSecondaryInternalOrder(item)}
+                            </span>
+                          )}
+                          {item.codCliente && (
+                            <span className="text-[11px] text-slate-500">· {item.codCliente}</span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate" title={item.descricao}>
                           {item.produto} · {item.descricao}
@@ -538,7 +555,7 @@ export function LogisticsMatrixModule({
                             onChange={(e) =>
                               handleShippingStatus(item, e.target.value as ShippingStatus)
                             }
-                            aria-label={`Status de embarque pedido ${item.pedido}`}
+                            aria-label={`Status de embarque pedido ${getPrimaryOrderNumber(item)}`}
                             className={`px-2.5 py-1.5 text-xs font-medium rounded-md border focus:outline-none focus:border-blue-600 ${
                               item.shippingStatus === 'embarcado'
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'

@@ -96,6 +96,19 @@
           "type": "number",
           "description": "UP goal (42h) specifically for Line 2"
         },
+        "realizedPieces": {
+          "type": "number",
+          "description": "Actual realized pieces logged for the consolidated batch"
+        },
+        "realizedUps": {
+          "type": "number",
+          "description": "Actual realized UPs logged for the consolidated batch"
+        },
+        "linkedMainBatchCode": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional Final 1 main batch code that Final 4 (Especial) or Final 6 (Terceirizados Zeall) is grouped into"
+        },
         "notes": {
           "type": "string",
           "maxLength": 500,
@@ -243,6 +256,7 @@
         "tipoLote": { "type": "string", "maxLength": 80 },
         "tipoProduto": { "type": "string", "maxLength": 80 },
         "grupoProdutos": { "type": "string", "maxLength": 100 },
+        "linha": { "type": "string", "maxLength": 100, "description": "Commercial product line from ERP LINHA column (e.g. 1 - CLASSIC, 6 - ZEALL, 48 - URBAN)" },
         "tipoFabricacao": {
           "type": "string",
           "enum": ["INTERNA", "TERCEIRIZADA", "MISTA"]
@@ -295,6 +309,24 @@
           "enum": ["pendente", "separado", "carregado", "embarcado"]
         },
         "shippingNotes": { "type": "string", "maxLength": 500 },
+        "queueOrder": { "type": "number", "description": "Manual priority sequence index within the weekly wave" },
+        "queueStatus": {
+          "type": "string",
+          "enum": ["na_fila", "em_producao", "pronto_embalado", "embarcado"]
+        },
+        "etapaA": { "type": "string", "maxLength": 120, "description": "Raw ETAPA A routing string from ERP spreadsheet" },
+        "etapaB": { "type": "string", "maxLength": 120, "description": "Raw ETAPA B routing string from ERP spreadsheet" },
+        "etapaC": { "type": "string", "maxLength": 120, "description": "Raw ETAPA C routing string from ERP spreadsheet" },
+        "etapaD": { "type": "string", "maxLength": 120, "description": "Raw ETAPA D routing string from ERP spreadsheet" },
+        "etapaE": { "type": "string", "maxLength": 120, "description": "Raw ETAPA E routing string from ERP spreadsheet" },
+        "routingStages": {
+          "type": "array",
+          "description": "Bounded list (max 16) of normalized sequential/parallel production routing tasks"
+        },
+        "stageProgress": {
+          "type": "object",
+          "description": "Map (max 16 entries) of stage key to sector status (pendente, em_andamento, concluido)"
+        },
         "tenantId": { "type": "string", "maxLength": 32 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "updatedBy": { "type": "string", "maxLength": 128 },
@@ -422,12 +454,146 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "BatchSpecialDeadline": {
+      "title": "BatchSpecialDeadline",
+      "description": "Exception order with special loading date / early shipping (Linha Turbo, Substituição, etc.) linked to a production batch.",
+      "type": "object",
+      "properties": {
+        "batchCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "pedido": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "specialLoadDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "specialLoadWeekLabel": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "productionBookPage": { "type": "string", "maxLength": 24 },
+        "source": { "type": "string", "enum": ["manual", "planilha"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "batchCode",
+        "pedido",
+        "specialLoadDate",
+        "specialLoadWeekLabel",
+        "category",
+        "productionBookPage",
+        "source",
+        "notes",
+        "tenantId",
+        "createdBy",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductRouting": {
+      "title": "ProductRouting",
+      "description": "Memorized production routing by product code/reference (ETAPA A, B, C, D) automatically inherited on future spreadsheet imports.",
+      "type": "object",
+      "properties": {
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "etapaA": { "type": "string", "maxLength": 120 },
+        "etapaB": { "type": "string", "maxLength": 120 },
+        "etapaC": { "type": "string", "maxLength": 120 },
+        "etapaD": { "type": "string", "maxLength": 120 },
+        "etapaE": { "type": "string", "maxLength": 120 },
+        "routingStages": {
+          "type": "array",
+          "description": "Bounded list (max 16) of normalized sequential/parallel production routing stages"
+        },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "productCode",
+        "description",
+        "etapaA",
+        "etapaB",
+        "etapaC",
+        "etapaD",
+        "routingStages",
+        "tenantId",
+        "createdBy",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PcpGoalSettings": {
+      "title": "PcpGoalSettings",
+      "description": "Workspace default piece and UP goals for regular batches and Technical Assistance (Final 9) batches.",
+      "type": "object",
+      "properties": {
+        "regularPieceGoal": { "type": "number" },
+        "regularUpGoal": { "type": "number" },
+        "assistancePieceGoal": { "type": "number" },
+        "assistanceUpGoal": { "type": "number" },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assistancePieceGoal", "assistanceUpGoal", "tenantId", "updatedBy", "updatedAt"]
+    },
+    "SectorAccess": {
+      "title": "SectorAccess",
+      "description": "Username/Sector access credential entry managed exclusively by the Primary Admin (Amanda Zellner), storing scrypt password hashes and encrypted previews without plaintext passwords.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "usernameSlug": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["admin_pcp", "gerencia", "compras", "engenharia", "producao", "expedicao"]
+        },
+        "sector": { "type": "string", "maxLength": 64 },
+        "isPrimaryAdmin": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "passwordCipher": { "type": "string", "maxLength": 512 },
+        "passwordConfigured": { "type": "boolean" },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "username",
+        "usernameSlug",
+        "displayName",
+        "role",
+        "sector",
+        "isPrimaryAdmin",
+        "active",
+        "passwordHash",
+        "passwordCipher",
+        "passwordConfigured",
+        "tenantId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/production_batches/{batchId}": {
       "schema": { "$ref": "#/entities/ProductionBatch" },
-      "description": "Master schedule of production batches (lotes) with sales windows, PCP dates, goals, and lead times."
+      "description": "Master schedule of production batches (lotes) with sales windows, PCP dates, goals, realized totals, and lead times."
+    },
+    "/batch_special_deadlines/{deadlineId}": {
+      "schema": { "$ref": "#/entities/BatchSpecialDeadline" },
+      "description": "Orders with special loading deadlines or early shipping inside a production batch."
     },
     "/factory_calendar/{exceptionId}": {
       "schema": { "$ref": "#/entities/FactoryCalendarException" },
@@ -436,6 +602,18 @@
     "/batch_items/{itemId}": {
       "schema": { "$ref": "#/entities/BatchItem" },
       "description": "Imported general programming items uniquely keyed by ISN Item Lote."
+    },
+    "/product_routings/{productKey}": {
+      "schema": { "$ref": "#/entities/ProductRouting" },
+      "description": "Memorized production routings (ETAPA A/B/C/D) keyed by normalized product code."
+    },
+    "/pcp_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PcpGoalSettings" },
+      "description": "Workspace PCP goal defaults including Technical Assistance (Final 9) piece and UP targets."
+    },
+    "/sector_accesses/{accessId}": {
+      "schema": { "$ref": "#/entities/SectorAccess" },
+      "description": "Username/sector access directory with scrypt password hashes managed exclusively by Amanda Zellner."
     },
     "/user_profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

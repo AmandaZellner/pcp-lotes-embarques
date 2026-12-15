@@ -1,11 +1,18 @@
 import type {
+  BatchCategory,
   BatchItem,
+  FabricationType,
   FactoryCalendarException,
-  ProductLine,
   ProductionBatch,
+  ProductionSector,
+  ProductLine,
+  RoutingStage,
+  RoutingStepCode,
   ShippingDay,
   SpecialStatus,
+  StageStatus,
 } from '../types/pcp';
+import { PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
 
 // ---------------------------------------------------------------------------
 // Timezone-safe ISO Date Utilities (local noon anchor prevents DST/UTC drift)
@@ -86,10 +93,35 @@ export interface CalendarWeightInfo {
   type: FactoryCalendarException['type'] | 'normal' | 'fim_de_semana';
 }
 
+export const OFFICIAL_MAFRA_VACATION = {
+  id: 'ferias_coletivas_mafra_2026_2027',
+  date: '2026-12-18',
+  endDate: '2027-01-10',
+  returnDate: '2027-01-11',
+  title: 'Férias Coletivas Mafra-SC (18/12/2026 a 10/01/2027)',
+  notes: 'Parada fabril coletiva Mafra-SC (18/12/2026 a 10/01/2027) · Retorno das atividades em 11/01/2027.',
+} as const;
+
 export function buildCalendarWeightMap(
   exceptions: FactoryCalendarException[],
 ): Map<string, CalendarWeightInfo> {
   const map = new Map<string, CalendarWeightInfo>();
+
+  // Built-in floor for official Mafra-SC collective vacation (18/12/2026 to 10/01/2027; return 11/01/2027)
+  // so deadline calculations immediately skip vacation days even before Firestore seeding completes.
+  {
+    let cursor: string = OFFICIAL_MAFRA_VACATION.date;
+    let guard = 0;
+    while (cursor && cursor <= OFFICIAL_MAFRA_VACATION.endDate && guard < 120) {
+      map.set(cursor, {
+        weight: 0,
+        reason: OFFICIAL_MAFRA_VACATION.title,
+        type: 'ferias_coletivas',
+      });
+      cursor = addDaysISO(cursor, 1);
+      guard++;
+    }
+  }
 
   for (const ex of exceptions) {
     if (!parseISODate(ex.date)) continue;
@@ -156,21 +188,189 @@ export function getDayWorkWeight(
   return { weight: 1, reason: 'Dia útil regular', type: 'normal' };
 }
 
+export function getNominalDayHours5x2(dow: number, baseWeeklyHours = 42): number {
+  if (dow === 0 || dow === 6) return 0;
+  // Escala 5x2 oficial (42h semanais): Seg-Qui 07:00-17:30 (1h intervalo = 9,5h/dia), Sex 07:00-11:00 (4,0h/dia)
+  const scale = (baseWeeklyHours || 42) / 42;
+  return (dow === 5 ? 4.0 : 9.5) * scale;
+}
+
+export function getDayEffectiveHours5x2(
+  iso: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+  baseWeeklyHours = 42,
+): { weight: number; hours: number; info: CalendarWeightInfo } {
+  const info = getDayWorkWeight(iso, weightMap);
+  const dt = parseISODate(iso);
+  if (!dt || info.weight <= 0) {
+    return { weight: 0, hours: 0, info };
+  }
+  const dow = dt.getDay();
+  const nominal =
+    dow === 0 || dow === 6
+      ? (baseWeeklyHours || 42) / 5
+      : getNominalDayHours5x2(dow, baseWeeklyHours);
+  return {
+    weight: info.weight,
+    hours: Math.round(nominal * info.weight * 100) / 100,
+    info,
+  };
+}
+
 export function getWeekWorkdays(
   mondayISO: string,
   weightMap: Map<string, CalendarWeightInfo>,
-): { workdays: number; exceptions: Array<{ date: string; info: CalendarWeightInfo }> } {
+  baseWeeklyHours = 42,
+): {
+  workdays: number;
+  exactHours: number;
+  exceptions: Array<{ date: string; info: CalendarWeightInfo }>;
+} {
   let workdays = 0;
+  let exactHours = 0;
   const weekExceptions: Array<{ date: string; info: CalendarWeightInfo }> = [];
   for (let i = 0; i < 7; i++) {
     const dayISO = addDaysISO(mondayISO, i);
-    const info = getDayWorkWeight(dayISO, weightMap);
-    workdays += info.weight;
+    const { weight, hours, info } = getDayEffectiveHours5x2(dayISO, weightMap, baseWeeklyHours);
+    workdays += weight;
+    exactHours += hours;
     if (info.type !== 'normal' && info.type !== 'fim_de_semana') {
       weekExceptions.push({ date: dayISO, info });
     }
   }
-  return { workdays: Math.round(workdays * 10) / 10, exceptions: weekExceptions };
+  return {
+    workdays: Math.round(workdays * 10) / 10,
+    exactHours: Math.round(exactHours * 10) / 10,
+    exceptions: weekExceptions,
+  };
+}
+
+const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+export interface FactoryDeadlineComputation {
+  shippingWeekMonday: string;
+  nominalDeadlineDate: string;
+  factoryDeadlineDate: string;
+  productionWeekMonday: string;
+  adjustedForException: boolean;
+  adjustmentReason: string;
+  cutoffTime: string; // '11:00' on Friday, '17:30' on Mon-Thu
+}
+
+/**
+ * Computes the factory completion deadline: 1 week (5 business days) before the truck loading week
+ * (nominally Friday of the preceding week), automatically skipping collective vacations
+ * (e.g. Mafra-SC 18/12/2026–10/01/2027), holidays, and weekends.
+ * Example: shipping on 11/01/2027 -> nominal Friday 08/01/2027 (vacation) -> steps back to 17/12/2026.
+ */
+export function computeFactoryDeadline(
+  effectiveShipDate: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+): FactoryDeadlineComputation {
+  const shippingWeekMonday = getMondayOfWeek(effectiveShipDate);
+  if (!shippingWeekMonday) {
+    return {
+      shippingWeekMonday: '',
+      nominalDeadlineDate: '',
+      factoryDeadlineDate: '',
+      productionWeekMonday: '',
+      adjustedForException: false,
+      adjustmentReason: '',
+      cutoffTime: '11:00',
+    };
+  }
+
+  // Nominal target: Friday of the week before shipping (shippingWeekMonday - 3 days)
+  const nominalDeadlineDate = addDaysISO(shippingWeekMonday, -3);
+  const nominalInfo = getDayWorkWeight(nominalDeadlineDate, weightMap);
+
+  let cursor = nominalDeadlineDate;
+  let guard = 0;
+  let firstSkippedReason = nominalInfo.weight <= 0 ? nominalInfo.reason : '';
+
+  while (cursor && getDayWorkWeight(cursor, weightMap).weight <= 0 && guard < 120) {
+    const info = getDayWorkWeight(cursor, weightMap);
+    if (!firstSkippedReason && info.reason) {
+      firstSkippedReason = info.reason;
+    }
+    cursor = addDaysISO(cursor, -1);
+    guard++;
+  }
+
+  const factoryDeadlineDate = cursor || nominalDeadlineDate;
+  const productionWeekMonday = getMondayOfWeek(factoryDeadlineDate);
+  const adjustedForException = factoryDeadlineDate !== nominalDeadlineDate;
+  const dt = parseISODate(factoryDeadlineDate);
+  const dow = dt ? dt.getDay() : 5;
+  const cutoffTime = dow === 5 ? '11:00' : '17:30';
+
+  return {
+    shippingWeekMonday,
+    nominalDeadlineDate,
+    factoryDeadlineDate,
+    productionWeekMonday,
+    adjustedForException,
+    adjustmentReason: adjustedForException
+      ? firstSkippedReason || 'Férias coletivas / feriado'
+      : '',
+    cutoffTime,
+  };
+}
+
+export function getLastWorkdayInWeek(
+  mondayISO: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+): {
+  dateISO: string;
+  weekdayShort: string;
+  isFriday: boolean;
+  isFullWeekOff: boolean;
+  reason: string;
+  cutoffTime: string;
+} {
+  const fridayISO = addDaysISO(mondayISO, 4);
+  const fridayInfo = getDayWorkWeight(fridayISO, weightMap);
+
+  for (let offset = 4; offset >= 0; offset--) {
+    const candidate = addDaysISO(mondayISO, offset);
+    const info = getDayWorkWeight(candidate, weightMap);
+    if (info.weight > 0) {
+      const dt = parseISODate(candidate);
+      const dow = dt ? dt.getDay() : 5;
+      return {
+        dateISO: candidate,
+        weekdayShort: WEEKDAY_SHORT_PT[dow] || 'Sex',
+        isFriday: offset === 4,
+        isFullWeekOff: false,
+        reason: offset < 4 && fridayInfo.weight <= 0 ? fridayInfo.reason : '',
+        cutoffTime: dow === 5 ? '11:00' : '17:30',
+      };
+    }
+  }
+
+  const mondayInfo = getDayWorkWeight(mondayISO, weightMap);
+  return {
+    dateISO: fridayISO,
+    weekdayShort: 'Sex',
+    isFriday: false,
+    isFullWeekOff: true,
+    reason: mondayInfo.reason || fridayInfo.reason || 'Sem expediente fabril',
+    cutoffTime: '11:00',
+  };
+}
+
+export function getNextWorkingWeekMonday(
+  mondayISO: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+): string {
+  if (!mondayISO) return '';
+  let cursor = addDaysISO(mondayISO, 7);
+  let guard = 0;
+  while (cursor && getWeekWorkdays(cursor, weightMap).workdays <= 0 && guard < 12) {
+    cursor = addDaysISO(cursor, 7);
+    guard++;
+  }
+  return cursor || addDaysISO(mondayISO, 7);
 }
 
 export function calculateRealWorkdays(
@@ -178,18 +378,31 @@ export function calculateRealWorkdays(
   endISO: string,
   weightMap: Map<string, CalendarWeightInfo>,
   fallbackVacationCalendarDays = 0,
-): { workdays: number; calendarVacationDaysFound: number } {
+  baseWeeklyHours = 42,
+): {
+  workdays: number;
+  exactHours: number;
+  calendarVacationDaysFound: number;
+  usedFallbackVacation: boolean;
+} {
   if (!parseISODate(startISO) || !parseISODate(endISO) || endISO < startISO) {
-    return { workdays: 0, calendarVacationDaysFound: 0 };
+    return {
+      workdays: 0,
+      exactHours: 0,
+      calendarVacationDaysFound: 0,
+      usedFallbackVacation: false,
+    };
   }
 
-  let total = 0;
+  let totalWorkdays = 0;
+  let totalHours = 0;
   let vacationHits = 0;
   let cursor = addDaysISO(startISO, 1);
   let guard = 0;
   while (cursor && cursor <= endISO && guard < 450) {
-    const info = getDayWorkWeight(cursor, weightMap);
-    total += info.weight;
+    const { weight, hours, info } = getDayEffectiveHours5x2(cursor, weightMap, baseWeeklyHours);
+    totalWorkdays += weight;
+    totalHours += hours;
     if (info.type === 'ferias_coletivas') {
       vacationHits++;
     }
@@ -197,16 +410,22 @@ export function calculateRealWorkdays(
     guard++;
   }
 
-  // If the batch specifies collectiveVacationDays but no ferias_coletivas entries overlap this window,
-  // deduct approximate weekdays (5/7) so Dias Úteis Reais immediately reflects the vacation impact.
+  // Zero double-counting: only apply fallback vacation deduction when NO ferias_coletivas
+  // entries in factory_calendar overlap the window.
+  let usedFallbackVacation = false;
   if (fallbackVacationCalendarDays > 0 && vacationHits === 0) {
     const approxBusinessVacationDays = Math.round((fallbackVacationCalendarDays * 5) / 7);
-    total = Math.max(0, total - approxBusinessVacationDays);
+    const avgHoursPerDay = (baseWeeklyHours || 42) / 5;
+    totalWorkdays = Math.max(0, totalWorkdays - approxBusinessVacationDays);
+    totalHours = Math.max(0, totalHours - approxBusinessVacationDays * avgHoursPerDay);
+    usedFallbackVacation = true;
   }
 
   return {
-    workdays: Math.round(total * 10) / 10,
+    workdays: Math.round(totalWorkdays * 10) / 10,
+    exactHours: Math.round(totalHours * 10) / 10,
     calendarVacationDaysFound: vacationHits,
+    usedFallbackVacation,
   };
 }
 
@@ -257,9 +476,145 @@ export function suggestLineWindows(
 }
 
 // ---------------------------------------------------------------------------
-// Batch Lead-Time & Expedition Window Calculation
+// Batch Classification (by Last Digit: 1, 3, 4, 6, 9) & Lead-Time Engine
 // ---------------------------------------------------------------------------
+export interface BatchClassificationInfo {
+  category: BatchCategory;
+  lastDigit: string;
+  label: string;
+  shortLabel: string;
+  noGoalLabel: string;
+  summary: string;
+  appliesGoal: boolean;
+  splitsByLine: boolean;
+  canLinkToMainBatch: boolean;
+  isMainBatch: boolean;
+  isAssistance: boolean;
+  preferThursdayWave: boolean;
+}
+
+export function classifyBatchByCode(batchCode: string | null | undefined): BatchClassificationInfo {
+  const cleaned = String(batchCode ?? '').trim();
+  const digitMatch = cleaned.match(/(\d)\s*$/);
+  const lastDigit = digitMatch ? digitMatch[1] : cleaned.slice(-1);
+
+  if (lastDigit === '3') {
+    return {
+      category: 'estoque',
+      lastDigit: '3',
+      label: 'Estoque Produtos Acabados',
+      shortLabel: 'Estoque',
+      noGoalLabel: 'Sem meta / Estoque',
+      summary: 'Estoque de produtos acabados / franquias · Sem meta · Janela única de expedição',
+      appliesGoal: false,
+      splitsByLine: false,
+      canLinkToMainBatch: false,
+      isMainBatch: false,
+      isAssistance: false,
+      preferThursdayWave: false,
+    };
+  }
+
+  if (lastDigit === '4') {
+    return {
+      category: 'especial',
+      lastDigit: '4',
+      label: 'Lote Especial',
+      shortLabel: 'Especial',
+      noGoalLabel: '',
+      summary:
+        'Complemento do Final 1 / shopping · Meta Peças × UPs × Linha · Agrupável ao Lote Principal (Final 1)',
+      appliesGoal: true,
+      splitsByLine: true,
+      canLinkToMainBatch: true,
+      isMainBatch: false,
+      isAssistance: false,
+      preferThursdayWave: false,
+    };
+  }
+
+  if (lastDigit === '6') {
+    return {
+      category: 'terceirizados_zeall',
+      lastDigit: '6',
+      label: 'Terceirizados Zeall',
+      shortLabel: 'Terc. Zeall',
+      noGoalLabel: '',
+      summary:
+        'Itens terceirizados Zeall (programados na Quinta quando necessário) · Meta Peças × UPs × Linha · Agrupável ao Lote Principal (Final 1)',
+      appliesGoal: true,
+      splitsByLine: true,
+      canLinkToMainBatch: true,
+      isMainBatch: false,
+      isAssistance: false,
+      preferThursdayWave: true,
+    };
+  }
+
+  if (lastDigit === '9') {
+    return {
+      category: 'assistencia',
+      lastDigit: '9',
+      label: 'Assistência Técnica',
+      shortLabel: 'Assistência',
+      noGoalLabel: 'Sem meta / Assistência',
+      summary: 'Assistência Técnica · Sem meta · Janela única de expedição',
+      appliesGoal: false,
+      splitsByLine: false,
+      canLinkToMainBatch: false,
+      isMainBatch: false,
+      isAssistance: true,
+      preferThursdayWave: false,
+    };
+  }
+
+  if (lastDigit === '1') {
+    return {
+      category: 'regular',
+      lastDigit: '1',
+      label: 'Lote Regular',
+      shortLabel: 'Regular',
+      noGoalLabel: '',
+      summary: 'Venda comercial / produção puxada · Meta Peças × UPs · Separa Linha 1 e Linha 2',
+      appliesGoal: true,
+      splitsByLine: true,
+      canLinkToMainBatch: false,
+      isMainBatch: true,
+      isAssistance: false,
+      preferThursdayWave: false,
+    };
+  }
+
+  return {
+    category: 'regular',
+    lastDigit,
+    label: 'Lote Regular',
+    shortLabel: 'Regular',
+    noGoalLabel: '',
+    summary: 'Produção comercial · Meta Peças × UPs · Separa Linha 1 e Linha 2',
+    appliesGoal: true,
+    splitsByLine: true,
+    canLinkToMainBatch: false,
+    isMainBatch: false,
+    isAssistance: false,
+    preferThursdayWave: false,
+  };
+}
+
+export function isTechnicalAssistanceBatch(batchCode: string | null | undefined): boolean {
+  return classifyBatchByCode(batchCode).category === 'assistencia';
+}
+
 export interface ComputedBatchMetrics {
+  batchCategory: BatchCategory;
+  batchCategoryLabel: string;
+  batchCategoryShortLabel: string;
+  noGoalLabel: string;
+  appliesGoal: boolean;
+  splitsByLine: boolean;
+  canLinkToMainBatch: boolean;
+  isMainBatch: boolean;
+  isAssistance: boolean;
   expeditionDateLine1: string;
   expeditionWeekLine1Start: string;
   expeditionWeekLine1End: string;
@@ -278,8 +633,10 @@ export interface ComputedBatchMetrics {
   contaFabL2: number; // Dias corridos da programação PCP até expedição L2
   realWorkdaysL1: number;
   realWorkdaysL2: number;
-  realHoursL1: number; // realWorkdaysL1 * (baseWeeklyHours / 5) -> 8.4h/day
-  realHoursL2: number; // realWorkdaysL2 * (baseWeeklyHours / 5) -> 8.4h/day
+  realHoursL1: number; // Escala 5x2 42h exata (Seg-Qui 9,5h, Sex 4,0h)
+  realHoursL2: number;
+  calendarVacationDaysL1: number;
+  usedFallbackVacationL1: boolean;
   line1PieceGoal: number;
   line2PieceGoal: number;
   line1UpGoal: number;
@@ -288,21 +645,23 @@ export interface ComputedBatchMetrics {
   pcpWeekFriday: string;
   pcpWeekNum: number;
   pcpWeekWorkdays: number;
-  effectiveHoursInPcpWeek: number; // 42h * (workdays / 5)
+  effectiveHoursInPcpWeek: number;
 }
 
 export function computeBatchMetrics(
   batch: ProductionBatch,
   weightMap: Map<string, CalendarWeightInfo>,
 ): ComputedBatchMetrics {
+  const cls = classifyBatchByCode(batch.batchCode);
+  const unifiedWindow = !cls.splitsByLine;
   const lead1 = batch.line1LeadDays || 62;
-  const extra2 = batch.line2ExtraDays ?? 7;
+  const extra2 = unifiedWindow ? 0 : (batch.line2ExtraDays ?? 7);
 
   const autoTarget1 = addDaysISO(batch.pcpScheduleDate, lead1);
   const autoTarget2 = addDaysISO(batch.pcpScheduleDate, lead1 + extra2);
 
   const hasCustomL1 = Boolean(batch.line1ExpStart && parseISODate(batch.line1ExpStart));
-  const hasCustomL2 = Boolean(batch.line2ExpStart && parseISODate(batch.line2ExpStart));
+  const hasCustomL2 = !unifiedWindow && Boolean(batch.line2ExpStart && parseISODate(batch.line2ExpStart));
 
   const expeditionWeekLine1Start = hasCustomL1
     ? batch.line1ExpStart!
@@ -316,70 +675,104 @@ export function computeBatchMetrics(
   const expeditionDateLine1 = hasCustomL1 ? expeditionWeekLine1Start : autoTarget1;
   const expeditionWeekLine1Num = getISOWeekNumber(expeditionWeekLine1Start);
 
-  const expeditionWeekLine2Start = hasCustomL2
-    ? batch.line2ExpStart!
-    : getMondayOfWeek(autoTarget2);
-  const expeditionWeekLine2End =
-    batch.line2ExpEnd && parseISODate(batch.line2ExpEnd)
+  const expeditionWeekLine2Start = unifiedWindow
+    ? expeditionWeekLine1Start
+    : hasCustomL2
+      ? batch.line2ExpStart!
+      : getMondayOfWeek(autoTarget2);
+  const expeditionWeekLine2End = unifiedWindow
+    ? expeditionWeekLine1End
+    : batch.line2ExpEnd && parseISODate(batch.line2ExpEnd)
       ? batch.line2ExpEnd
       : hasCustomL2
         ? getFridayOfWeek(batch.line2ExpStart!)
         : getFridayOfWeek(autoTarget2);
-  const expeditionDateLine2 = hasCustomL2 ? expeditionWeekLine2Start : autoTarget2;
-  const expeditionWeekLine2Num = getISOWeekNumber(expeditionWeekLine2Start);
+  const expeditionDateLine2 = unifiedWindow
+    ? expeditionDateLine1
+    : hasCustomL2
+      ? expeditionWeekLine2Start
+      : autoTarget2;
+  const expeditionWeekLine2Num = unifiedWindow
+    ? expeditionWeekLine1Num
+    : getISOWeekNumber(expeditionWeekLine2Start);
 
   const salesDur = calculateSalesDuration(batch.salesStartDate, batch.salesEndDate, weightMap);
 
   const contaComL1 = diffCalendarDays(batch.salesEndDate, expeditionDateLine1);
   const contaComStartL1 = diffCalendarDays(batch.salesStartDate, expeditionDateLine1);
-  const contaComL2 = diffCalendarDays(batch.salesEndDate, expeditionDateLine2);
-  const contaComStartL2 = diffCalendarDays(batch.salesStartDate, expeditionDateLine2);
+  const contaComL2 = unifiedWindow ? contaComL1 : diffCalendarDays(batch.salesEndDate, expeditionDateLine2);
+  const contaComStartL2 = unifiedWindow
+    ? contaComStartL1
+    : diffCalendarDays(batch.salesStartDate, expeditionDateLine2);
   const contaFabL1 = diffCalendarDays(batch.pcpScheduleDate, expeditionDateLine1);
-  const contaFabL2 = diffCalendarDays(batch.pcpScheduleDate, expeditionDateLine2);
+  const contaFabL2 = unifiedWindow ? contaFabL1 : diffCalendarDays(batch.pcpScheduleDate, expeditionDateLine2);
 
+  const baseHours = batch.baseWeeklyHours || 42;
   const wd1 = calculateRealWorkdays(
     batch.pcpScheduleDate,
     expeditionDateLine1,
     weightMap,
     batch.collectiveVacationDays,
+    baseHours,
   );
-  const wd2 = calculateRealWorkdays(
-    batch.pcpScheduleDate,
-    expeditionDateLine2,
-    weightMap,
-    batch.collectiveVacationDays,
-  );
+  const wd2 = unifiedWindow
+    ? wd1
+    : calculateRealWorkdays(
+        batch.pcpScheduleDate,
+        expeditionDateLine2,
+        weightMap,
+        batch.collectiveVacationDays,
+        baseHours,
+      );
 
-  const baseHours = batch.baseWeeklyHours || 42;
-  const hoursPerDay = baseHours / 5; // 8.4h/dia para jornada 5x2 de 42h
-  const realHoursL1 = Math.round(wd1.workdays * hoursPerDay * 10) / 10;
-  const realHoursL2 = Math.round(wd2.workdays * hoursPerDay * 10) / 10;
+  const realHoursL1 = wd1.exactHours;
+  const realHoursL2 = wd2.exactHours;
 
-  const line1PieceGoal =
-    typeof batch.line1PieceGoal === 'number'
-      ? batch.line1PieceGoal
-      : Math.round(batch.weeklyPieceGoal * 0.75);
-  const line2PieceGoal =
-    typeof batch.line2PieceGoal === 'number'
+  const line1PieceGoal = !cls.appliesGoal
+    ? 0
+    : unifiedWindow
+      ? batch.weeklyPieceGoal
+      : typeof batch.line1PieceGoal === 'number'
+        ? batch.line1PieceGoal
+        : Math.round(batch.weeklyPieceGoal * 0.75);
+  const line2PieceGoal = !cls.appliesGoal || unifiedWindow
+    ? 0
+    : typeof batch.line2PieceGoal === 'number'
       ? batch.line2PieceGoal
       : Math.max(0, batch.weeklyPieceGoal - line1PieceGoal);
 
-  const line1UpGoal =
-    typeof batch.line1UpGoal === 'number'
-      ? batch.line1UpGoal
-      : Math.round(batch.weeklyUpGoal * 0.75 * 10) / 10;
-  const line2UpGoal =
-    typeof batch.line2UpGoal === 'number'
+  const line1UpGoal = !cls.appliesGoal
+    ? 0
+    : unifiedWindow
+      ? batch.weeklyUpGoal
+      : typeof batch.line1UpGoal === 'number'
+        ? batch.line1UpGoal
+        : Math.round(batch.weeklyUpGoal * 0.75 * 10) / 10;
+  const line2UpGoal = !cls.appliesGoal || unifiedWindow
+    ? 0
+    : typeof batch.line2UpGoal === 'number'
       ? batch.line2UpGoal
       : Math.max(0, Math.round((batch.weeklyUpGoal - line1UpGoal) * 10) / 10);
 
   const pcpWeekMonday = getMondayOfWeek(batch.pcpScheduleDate);
   const pcpWeekFriday = getFridayOfWeek(batch.pcpScheduleDate);
   const pcpWeekNum = getISOWeekNumber(batch.pcpScheduleDate);
-  const { workdays: pcpWeekWorkdays } = getWeekWorkdays(pcpWeekMonday, weightMap);
-  const effectiveHoursInPcpWeek = Math.round(((baseHours * pcpWeekWorkdays) / 5) * 10) / 10;
+  const { workdays: pcpWeekWorkdays, exactHours: effectiveHoursInPcpWeek } = getWeekWorkdays(
+    pcpWeekMonday,
+    weightMap,
+    baseHours,
+  );
 
   return {
+    batchCategory: cls.category,
+    batchCategoryLabel: cls.label,
+    batchCategoryShortLabel: cls.shortLabel,
+    noGoalLabel: cls.noGoalLabel,
+    appliesGoal: cls.appliesGoal,
+    splitsByLine: cls.splitsByLine,
+    canLinkToMainBatch: cls.canLinkToMainBatch,
+    isMainBatch: cls.isMainBatch,
+    isAssistance: cls.isAssistance,
     expeditionDateLine1,
     expeditionWeekLine1Start,
     expeditionWeekLine1End,
@@ -400,6 +793,8 @@ export function computeBatchMetrics(
     realWorkdaysL2: wd2.workdays,
     realHoursL1,
     realHoursL2,
+    calendarVacationDaysL1: wd1.calendarVacationDaysFound,
+    usedFallbackVacationL1: wd1.usedFallbackVacation,
     line1PieceGoal,
     line2PieceGoal,
     line1UpGoal,
@@ -528,65 +923,198 @@ export function validateDeliveryWindow(
 }
 
 // ---------------------------------------------------------------------------
-// Automatic Badge & Nº PES Extraction from OBSERVAÇÕES + ESPECIAIS
+// Automatic Badge, Nº PES & Order Movement Detection (Anticipation, Substitution, Cancellation)
 // ---------------------------------------------------------------------------
-export function extractObservationsMetadata(
+export interface OrderMovementMetadata {
+  isAnticipated: boolean;
+  isCancelled: boolean;
+  isSubstitution: boolean;
+  replacesOrder: string;
+}
+
+export type OrderMovementStatus = OrderMovementMetadata;
+
+export function detectOrderMovementFromText(
   observacoes: string,
-  especiais: string,
-  tipoFabricacao: string,
-): {
-  pesCode: string;
-  badges: string[];
-  isSpecial: boolean;
-} {
-  const raw = `${observacoes || ''} ${especiais || ''}`.trim();
-  const normalized = raw
+  statusPlanilha = '',
+): OrderMovementMetadata {
+  const obsRaw = String(observacoes || '').trim();
+  const statusRaw = String(statusPlanilha || '').trim();
+  const obsNorm = obsRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const statusNorm = statusRaw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
 
+  // 1) Detect Substitution + extract replaced order number X (e.g. "substitui o pedido 88102 que foi cancelado")
+  let replacesOrder = '';
+  const substMatch =
+    obsRaw.match(
+      /(?:EM\s+)?SUBSTITU(?:I|IR|INDO|I[ÇC][ÃA]O)\s+(?:O\s+|A\s+|AO\s+|DO\s+|DA\s+|DE\s+)?(?:PED(?:IDO)?\.?\s*(?:N[º°.]?\s*)?)([A-Z0-9./-]*\d[A-Z0-9./-]*)/i,
+    ) ||
+    obsRaw.match(/SUBST\.?\s*PED(?:IDO)?\.?\s*(?:N[º°.]?\s*)?([A-Z0-9./-]*\d[A-Z0-9./-]*)/i) ||
+    obsRaw.match(/EX[\s-]*PED(?:IDO)?\.?\s*(?:N[º°.]?\s*)?([A-Z0-9./-]*\d[A-Z0-9./-]*)/i) ||
+    obsRaw.match(
+      /(?:EM\s+)?SUBSTITU(?:I|I[ÇC][ÃA]O)\s+(?:O\s+|A\s+|AO\s+|DO\s+|DA\s+|DE\s+)?([A-Z0-9./-]*\d{3,}[A-Z0-9./-]*)/i,
+    );
+
+  if (substMatch && substMatch[1]) {
+    replacesOrder = substMatch[1].replace(/[.,;:)(\]]+$/g, '').trim().slice(0, 48);
+  }
+
+  const isSubstitution =
+    Boolean(replacesOrder) ||
+    /(?:EM\s+)?SUBSTITU(?:I|ICAO|INDO)\s+(?:O\s+|A\s+|AO\s+|DO\s+|DA\s+|DE\s+)?PED(?:IDO)?\b|SUBST\.?\s*PED\b|\bSUBSTITUICAO\b/.test(
+      obsNorm,
+    ) ||
+    /\bSUBSTITUI/.test(statusNorm);
+
+  // 2) Detect Cancelled — carefully avoid false positives when a NEW replacement order mentions
+  //    "substitui o pedido 88102 que foi cancelado"
+  const statusIndicatesCancelled =
+    /\bCANCELAD[OA]S?\b|\bCANCELAMENTO\b|\bESTORNAD[OA]\b/.test(statusNorm);
+
+  const obsStrippedSubst = obsNorm
+    .replace(
+      /(?:EM\s+)?SUBSTITU(?:I|IR|INDO|ICAO)\s+(?:O\s+|A\s+|AO\s+|DO\s+|DA\s+|DE\s+)?(?:PED(?:IDO)?\.?\s*(?:N[º°.]?\s*)?)?[A-Z0-9./-]*\s*(?:[(]\s*CANCELAD[OA]S?\s*[)]|(?:QUE\s+FOI\s+|FOI\s+|JA\s+|ANTERIOR\s+)?CANCELAD[OA]S?)/g,
+      ' ',
+    )
+    .replace(
+      /SUBST\.?\s*PED(?:IDO)?\.?\s*(?:N[º°.]?\s*)?[A-Z0-9./-]*\s*(?:[(]?\s*CANCELAD[OA]S?\s*[)]?)?/g,
+      ' ',
+    )
+    .replace(/DE\s+PED(?:IDO)?\s+CANCELAD[OA]/g, ' ');
+
+  const obsIndicatesCancelled =
+    /\b(?:PEDIDO|ITEM|LOTE)\s+CANCELAD[OA]\b|\bCANCELAD[OA]\s+(?:PELO\s+CLIENTE|COMERCIAL|PCP|NAO\s+PRODUZIR)\b|^\s*CANCELAD[OA]\b|\bNAO\s+PRODUZIR\b/.test(
+      obsStrippedSubst,
+    ) ||
+    (!isSubstitution && /\bCANCELAD[OA]S?\b/.test(obsStrippedSubst));
+
+  const isCancelled = statusIndicatesCancelled || obsIndicatesCancelled;
+
+  // 3) Detect Anticipated / Turbo
+  const isAnticipated =
+    /\bANTECIPAD[OA]S?\b|\bANTECIPACAO\b|\bEMBARQUE\s+ANTECIPAD[OA]\b|\bENTREGA\s+ANTECIPAD[OA]\b|\bADIANTAD[OA]S?\b|\bENTREGA\s+TURBO\b|\bTURBO\b/.test(
+      `${statusNorm} ${obsNorm}`,
+    );
+
+  return {
+    isAnticipated,
+    isCancelled,
+    isSubstitution,
+    replacesOrder,
+  };
+}
+
+export function getItemMovementStatus(
+  item: Pick<
+    BatchItem,
+    'observacoes' | 'statusPlanilha' | 'isAnticipated' | 'isCancelled' | 'replacesOrder'
+  >,
+): OrderMovementMetadata {
+  const auto = detectOrderMovementFromText(item.observacoes || '', item.statusPlanilha || '');
+  const isCancelled =
+    typeof item.isCancelled === 'boolean' ? item.isCancelled : auto.isCancelled;
+  const isAnticipated =
+    typeof item.isAnticipated === 'boolean' ? item.isAnticipated : auto.isAnticipated;
+  const replacesOrder =
+    typeof item.replacesOrder === 'string'
+      ? item.replacesOrder.trim()
+      : auto.replacesOrder;
+  const isSubstitution = Boolean(replacesOrder) || (item.replacesOrder === undefined && auto.isSubstitution);
+
+  return {
+    isAnticipated,
+    isCancelled,
+    isSubstitution,
+    replacesOrder,
+  };
+}
+
+export function extractObservationsMetadata(
+  observacoes: string,
+  especiais: string,
+  tipoFabricacao: string,
+  statusPlanilha = '',
+): {
+  pesCode: string;
+  badges: string[];
+  isSpecial: boolean;
+  isAnticipated: boolean;
+  isCancelled: boolean;
+  isSubstitution: boolean;
+  replacesOrder: string;
+} {
+  const obsRaw = String(observacoes || '').trim();
+  const espRaw = String(especiais || '').trim();
+  const obsNorm = obsRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const espNorm = espRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const combinedNorm = `${obsNorm} ${espNorm}`.trim();
+
+  const movement = detectOrderMovementFromText(obsRaw, statusPlanilha);
+
   const badges: string[] = [];
   let pesCode = '';
 
-  // Extract Nº PES with code (e.g., "Nº PES 4521", "PES: 1098/26", "PES-332", "N° PES 2027-01")
-  const pesMatch = raw.match(/(?:N[º°O.]?\s*)?PES[\s:.\-#]*([A-Z0-9][A-Z0-9/\-.]{1,24})/i);
-  if (pesMatch) {
-    pesCode = `PES ${pesMatch[1].trim().toUpperCase()}`.slice(0, 64);
+  // Strict Nº PES detection — prevents false positives like "PESSOAL" or "PESO":
+  const obsPesMatch = obsRaw.match(/(?:^|[^A-ZÀ-ÿ])N[º°]?\s*PES[:\s]*(\d+(?:[/\-]\d+)?)/i);
+  const espPesNumMatch = espRaw.match(/(?:N[º°]?\s*)?\bPES[:\s.\-#]*(\d+(?:[/\-]\d+)?)/i);
+  const espHasPesKeyword = /(?:N[º°]?\s*)?\bPES\b/i.test(espNorm);
+
+  if (obsPesMatch) {
+    pesCode = `PES ${obsPesMatch[1].trim()}`.slice(0, 64);
     badges.push(`Nº ${pesCode}`);
-  } else if (/\bPES\b/.test(normalized) || /PRODUTO\s+ESPECIAL/.test(normalized)) {
-    pesCode = 'PES S/N';
+  } else if (espPesNumMatch) {
+    pesCode = `PES ${espPesNumMatch[1].trim()}`.slice(0, 64);
+    badges.push(`Nº ${pesCode}`);
+  } else if (espHasPesKeyword) {
+    pesCode = 'PES';
     badges.push('Nº PES');
   }
 
-  if (/ENTREGA\s+TURBO|\bTURBO\b/.test(normalized)) {
+  if (movement.isCancelled) {
+    badges.push('CANCELADO');
+  }
+
+  if (/ENTREGA\s+TURBO|\bTURBO\b/.test(combinedNorm)) {
     badges.push('ENTREGA TURBO');
+  } else if (movement.isAnticipated) {
+    badges.push('ANTECIPADO');
   }
 
-  if (/SUBSTITUI\s+(?:O\s+)?PEDIDO|SUBSTITUICAO\s+DE\s+PEDIDO/.test(normalized)) {
-    badges.push('SUBSTITUI O PEDIDO');
+  if (movement.isSubstitution) {
+    badges.push(
+      movement.replacesOrder
+        ? `SUBSTITUIÇÃO (ex-pedido ${movement.replacesOrder})`
+        : 'SUBSTITUIÇÃO',
+    );
   }
 
-  if (/CAIXA\s+DE\s+PAPELAO|CX\.?\s*(?:DE\s*)?PAPELAO|EMBALAGEM\s+PAPELAO/.test(normalized)) {
+  if (/CAIXA\s+DE\s+PAPELAO|CX\.?\s*(?:DE\s*)?PAPELAO|EMBALAGEM\s+PAPELAO/.test(combinedNorm)) {
     badges.push('CAIXA DE PAPELÃO');
   }
 
   if (
     /PENDENC|PENDENTE\s+DE\s+CADASTRO|CADASTRO\s+PENDENTE|AGUARDANDO\s+CADASTRO|TROCA\s+DE\s+|PENDENCIA\s+TROCA|DEFINIR\s+/.test(
-      normalized,
+      combinedNorm,
     )
   ) {
     badges.push('PENDÊNCIA CADASTRO/TROCA');
   }
 
-  const especiaisNorm = (especiais || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toUpperCase();
-
   const hasEspeciaisFlag =
-    especiaisNorm.length > 0 &&
-    !['NAO', 'N', 'NO', '0', '-', 'PADRAO', 'NORMAL', 'N/A'].includes(especiaisNorm);
+    espNorm.length > 0 &&
+    !['NAO', 'N', 'NO', '0', '-', 'PADRAO', 'NORMAL', 'N/A', 'SEM', 'NENHUM'].includes(espNorm);
 
   const isOutsourcedOrMixed = tipoFabricacao === 'TERCEIRIZADA' || tipoFabricacao === 'MISTA';
   const isSpecial = Boolean(pesCode) || hasEspeciaisFlag || isOutsourcedOrMixed;
@@ -595,6 +1123,10 @@ export function extractObservationsMetadata(
     pesCode,
     badges: badges.slice(0, 10),
     isSpecial,
+    isAnticipated: movement.isAnticipated,
+    isCancelled: movement.isCancelled,
+    isSubstitution: movement.isSubstitution,
+    replacesOrder: movement.replacesOrder,
   };
 }
 
@@ -731,7 +1263,7 @@ const STATE_NAME_TO_UF: Record<string, string> = {
 
 export const VALID_UFS = new Set(Object.values(STATE_NAME_TO_UF));
 
-export const SEGUNDA_UFS = new Set(['SP', 'AC', 'AM', 'AP', 'RO', 'RR', 'TO']);
+export const SEGUNDA_UFS = new Set(['SP', 'AC', 'AM', 'AP', 'PA', 'RO', 'RR', 'TO']);
 export const TERCA_UFS = new Set(['PR', 'RS', 'SC']);
 export const QUINTA_UFS = new Set([
   'ES',
@@ -750,25 +1282,29 @@ export const QUINTA_UFS = new Set([
   'PI',
   'RN',
   'SE',
-  'PA',
 ]);
 export const REDESPACHO_UFS = new Set(['AC', 'AM', 'AP', 'PA', 'RO', 'RR', 'TO']);
 
 export function normalizeUF(rawState: string): string {
   if (!rawState) return '';
-  const cleaned = rawState
+  const cleaned = String(rawState)
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
 
+  if (!cleaned) return '';
   if (VALID_UFS.has(cleaned)) return cleaned;
   if (STATE_NAME_TO_UF[cleaned]) return STATE_NAME_TO_UF[cleaned];
 
-  // Try matching suffix/prefix like "SP - SAO PAULO" or "SAO PAULO / SP"
-  const tokenMatch = cleaned.match(/\b([A-Z]{2})\b/);
-  if (tokenMatch && VALID_UFS.has(tokenMatch[1])) {
-    return tokenMatch[1];
+  // Try matching suffix/prefix like "SP - SAO PAULO", "SAO PAULO / SP", or "(RS)"
+  const tokenMatches = cleaned.match(/\b([A-Z]{2})\b/g);
+  if (tokenMatches) {
+    for (const tok of tokenMatches) {
+      if (VALID_UFS.has(tok)) return tok;
+    }
   }
   for (const [name, uf] of Object.entries(STATE_NAME_TO_UF)) {
     if (cleaned.includes(name)) return uf;
@@ -862,3 +1398,781 @@ export function getWeeksForYear(
 
   return buckets;
 }
+
+// ---------------------------------------------------------------------------
+// 5x2 Daily Schedule (42h/week: Mon-Thu 07:00-17:30 = 9.5h, Fri 07:00-11:00 = 4.0h)
+// ---------------------------------------------------------------------------
+export interface WeekDay5x2Slot {
+  dayIndex: number; // 0=Seg .. 4=Sex
+  dateISO: string;
+  shortLabel: string;
+  fullLabel: string;
+  shiftRange: string;
+  nominalHours: number;
+  effectiveHours: number;
+  weight: number;
+  sharePct: number; // % of week effective hours (~22.6% Mon-Thu, ~9.5% Fri on full week)
+  targetUps: number;
+  exceptionReason: string;
+  exceptionType: CalendarWeightInfo['type'];
+}
+
+const WEEKDAY_META_5X2 = [
+  { shortLabel: 'Seg', fullLabel: 'Segunda-feira', shiftRange: '07:00–17:30', nominalHours: 9.5 },
+  { shortLabel: 'Ter', fullLabel: 'Terça-feira', shiftRange: '07:00–17:30', nominalHours: 9.5 },
+  { shortLabel: 'Qua', fullLabel: 'Quarta-feira', shiftRange: '07:00–17:30', nominalHours: 9.5 },
+  { shortLabel: 'Qui', fullLabel: 'Quinta-feira', shiftRange: '07:00–17:30', nominalHours: 9.5 },
+  { shortLabel: 'Sex', fullLabel: 'Sexta-feira', shiftRange: '07:00–11:00', nominalHours: 4.0 },
+];
+
+export function getWeekDailySchedule5x2(
+  mondayISO: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+  weeklyUpGoal: number,
+  baseWeeklyHours = 42,
+): {
+  slots: WeekDay5x2Slot[];
+  totalEffectiveHours: number;
+  totalWorkdays: number;
+  capacityFactor: number;
+  adjustedWeeklyUpGoal: number;
+} {
+  const rawSlots = WEEKDAY_META_5X2.map((meta, idx) => {
+    const dateISO = addDaysISO(mondayISO, idx);
+    const { weight, hours, info } = getDayEffectiveHours5x2(dateISO, weightMap, baseWeeklyHours);
+    const nominal = Math.round(meta.nominalHours * ((baseWeeklyHours || 42) / 42) * 10) / 10;
+    return {
+      dayIndex: idx,
+      dateISO,
+      shortLabel: meta.shortLabel,
+      fullLabel: meta.fullLabel,
+      shiftRange:
+        weight === 0
+          ? 'Sem expediente'
+          : weight === 0.5
+            ? 'Meio turno (0,5d)'
+            : meta.shiftRange,
+      nominalHours: nominal,
+      effectiveHours: Math.round(hours * 10) / 10,
+      weight,
+      exceptionReason: info.type !== 'normal' && info.type !== 'fim_de_semana' ? info.reason : '',
+      exceptionType: info.type,
+    };
+  });
+
+  const totalEffectiveHours =
+    Math.round(rawSlots.reduce((acc, s) => acc + s.effectiveHours, 0) * 10) / 10;
+  const totalWorkdays = Math.round(rawSlots.reduce((acc, s) => acc + s.weight, 0) * 10) / 10;
+  const capacityFactor = baseWeeklyHours > 0 ? totalEffectiveHours / baseWeeklyHours : 0;
+  const adjustedWeeklyUpGoal = Math.round(weeklyUpGoal * capacityFactor * 10) / 10;
+
+  const slots: WeekDay5x2Slot[] = rawSlots.map((s) => {
+    const share = totalEffectiveHours > 0 ? s.effectiveHours / totalEffectiveHours : 0;
+    return {
+      ...s,
+      sharePct: Math.round(share * 1000) / 10, // e.g. 22.6% or 9.5%
+      targetUps: Math.round(adjustedWeeklyUpGoal * share * 10) / 10,
+    };
+  });
+
+  return {
+    slots,
+    totalEffectiveHours,
+    totalWorkdays,
+    capacityFactor,
+    adjustedWeeklyUpGoal,
+  };
+}
+
+export function getDateRangeSchedule5x2(
+  startISO: string,
+  endISO: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+  weeklyUpGoal: number,
+  baseWeeklyHours = 42,
+): {
+  slots: WeekDay5x2Slot[];
+  totalCalendarDays: number;
+  totalEffectiveHours: number;
+  totalWorkdays: number;
+  capacityFactor: number;
+  adjustedPeriodUpGoal: number;
+} {
+  if (!parseISODate(startISO) || !parseISODate(endISO)) {
+    return {
+      slots: [],
+      totalCalendarDays: 0,
+      totalEffectiveHours: 0,
+      totalWorkdays: 0,
+      capacityFactor: 0,
+      adjustedPeriodUpGoal: 0,
+    };
+  }
+
+  const rangeStart = startISO <= endISO ? startISO : endISO;
+  const rangeEnd = startISO <= endISO ? endISO : startISO;
+
+  const rawSlots: Array<Omit<WeekDay5x2Slot, 'sharePct' | 'targetUps'>> = [];
+  let totalCalendarDays = 0;
+  let totalEffectiveHours = 0;
+  let totalWorkdays = 0;
+
+  let cursor = rangeStart;
+  let guard = 0;
+  while (cursor && cursor <= rangeEnd && guard < 366) {
+    totalCalendarDays++;
+    const dt = parseISODate(cursor);
+    const dow = dt ? dt.getDay() : 0;
+    const { weight, hours, info } = getDayEffectiveHours5x2(cursor, weightMap, baseWeeklyHours);
+    totalEffectiveHours += hours;
+    totalWorkdays += weight;
+
+    if (dow >= 1 && dow <= 5) {
+      const meta = WEEKDAY_META_5X2[dow - 1];
+      const nominal = Math.round(meta.nominalHours * ((baseWeeklyHours || 42) / 42) * 10) / 10;
+      rawSlots.push({
+        dayIndex: dow - 1,
+        dateISO: cursor,
+        shortLabel: meta.shortLabel,
+        fullLabel: meta.fullLabel,
+        shiftRange:
+          weight === 0
+            ? 'Sem expediente'
+            : weight === 0.5
+              ? 'Meio turno (0,5d)'
+              : meta.shiftRange,
+        nominalHours: nominal,
+        effectiveHours: Math.round(hours * 10) / 10,
+        weight,
+        exceptionReason:
+          info.type !== 'normal' && info.type !== 'fim_de_semana' ? info.reason : '',
+        exceptionType: info.type,
+      });
+    }
+
+    cursor = addDaysISO(cursor, 1);
+    guard++;
+  }
+
+  const roundedHours = Math.round(totalEffectiveHours * 10) / 10;
+  const roundedWorkdays = Math.round(totalWorkdays * 10) / 10;
+  const capacityFactor = baseWeeklyHours > 0 ? roundedHours / baseWeeklyHours : 0;
+  const adjustedPeriodUpGoal = Math.round(weeklyUpGoal * capacityFactor * 10) / 10;
+
+  const slots: WeekDay5x2Slot[] = rawSlots.map((s) => {
+    const share = roundedHours > 0 ? s.effectiveHours / roundedHours : 0;
+    return {
+      ...s,
+      sharePct: Math.round(share * 1000) / 10,
+      targetUps: Math.round(adjustedPeriodUpGoal * share * 10) / 10,
+    };
+  });
+
+  return {
+    slots,
+    totalCalendarDays,
+    totalEffectiveHours: roundedHours,
+    totalWorkdays: roundedWorkdays,
+    capacityFactor,
+    adjustedPeriodUpGoal,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3 Priority Waves for Weekly Production & Shipping Queue (5x2 Schedule)
+// ---------------------------------------------------------------------------
+export type PriorityWave = 1 | 2 | 3 | 0;
+
+export interface WaveMeta {
+  wave: PriorityWave;
+  code: string;
+  title: string;
+  priorityLabel: string;
+  shippingDayLabel: string;
+  factoryDeadline: string;
+  regionsSummary: string;
+}
+
+export const PRIORITY_WAVES: Record<PriorityWave, WaveMeta> = {
+  1: {
+    wave: 1,
+    code: 'ONDA 1',
+    title: 'Prioridade Crítica — Embarque SEGUNDA',
+    priorityLabel: 'Crítica',
+    shippingDayLabel: 'Segunda-feira',
+    factoryDeadline: 'Concluir fábrica até Sexta-feira 11:00 (1 sem. antes do caminhão)',
+    regionsSummary: 'SP + Norte/Redespacho (AC, AM, AP, PA, RO, RR, TO) + Turbo / Antecipados',
+  },
+  2: {
+    wave: 2,
+    code: 'ONDA 2',
+    title: 'Prioridade Alta — Embarque TERÇA',
+    priorityLabel: 'Alta',
+    shippingDayLabel: 'Terça-feira',
+    factoryDeadline: 'Concluir fábrica até Sexta-feira 11:00 (1 sem. antes do caminhão)',
+    regionsSummary: 'Sul (PR, RS, SC)',
+  },
+  3: {
+    wave: 3,
+    code: 'ONDA 3',
+    title: 'Prioridade Padrão — Embarque QUINTA',
+    priorityLabel: 'Padrão',
+    shippingDayLabel: 'Quinta-feira',
+    factoryDeadline: 'Concluir fábrica até Sexta-feira 11:00 (1 sem. antes do caminhão)',
+    regionsSummary:
+      'Sudeste (ES, MG, RJ), Centro-Oeste (DF, GO, MT, MS) e Nordeste (AL, BA, CE, MA, PB, PE, PI, RN, SE)',
+  },
+  0: {
+    wave: 0,
+    code: 'SEM UF',
+    title: 'Destino Não Identificado — Aguardando UF',
+    priorityLabel: 'Pendência',
+    shippingDayLabel: 'Definir UF',
+    factoryDeadline: 'Confirmar UF com Comercial / Expedição',
+    regionsSummary: 'Pedidos sem estado/UF preenchido',
+  },
+};
+
+export function classifyPriorityWave(
+  ufOrState: string,
+  isTurboOrEarly = false,
+  batchCode?: string,
+): { wave: PriorityWave; uf: string; isRedespacho: boolean; shippingDay: ShippingDay } {
+  const { uf, shippingDay, isRedespacho } = classifyUfLogistics(ufOrState);
+  if (isTurboOrEarly) {
+    return { wave: 1, uf, isRedespacho, shippingDay: 'SEGUNDA' };
+  }
+  // Lote Final 6 (Terceirizados Zeall): programados na Quinta (Onda 3) quando não antecipado/turbo
+  if (batchCode && classifyBatchByCode(batchCode).preferThursdayWave) {
+    return { wave: 3, uf, isRedespacho, shippingDay: 'QUINTA' };
+  }
+  if (shippingDay === 'SEGUNDA') return { wave: 1, uf, isRedespacho, shippingDay };
+  if (shippingDay === 'TERCA') return { wave: 2, uf, isRedespacho, shippingDay };
+  if (shippingDay === 'QUINTA') return { wave: 3, uf, isRedespacho, shippingDay };
+  return { wave: 0, uf: '', isRedespacho: false, shippingDay: 'SEM_UF' };
+}
+
+export function formatSpecialWeekLabel(isoDate: string): string {
+  const monday = getMondayOfWeek(isoDate);
+  if (!monday) return '';
+  return `Semana ${formatBRShortDate(monday)}`;
+}
+
+export function detectSpecialDeadlineCandidate(
+  item: BatchItem,
+  batchByCode: Map<string, { batch: ProductionBatch; metrics: ComputedBatchMetrics }>,
+): { isCandidate: boolean; suggestedCategory: string; suggestedDate: string } {
+  const movement = getItemMovementStatus(item);
+  if (movement.isCancelled) {
+    return { isCandidate: false, suggestedCategory: '', suggestedDate: '' };
+  }
+
+  const obsNorm = `${item.observacoes || ''} ${(item.badges || []).join(' ')}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+
+  const isTurbo = /ENTREGA\s+TURBO|\bTURBO\b/.test(obsNorm);
+  const isSubstitui = movement.isSubstitution;
+  const validation = validateDeliveryWindow(item, batchByCode);
+  const isEarly = validation.status === 'adiantado' || movement.isAnticipated;
+
+  if (!isTurbo && !isSubstitui && !isEarly) {
+    return { isCandidate: false, suggestedCategory: '', suggestedDate: '' };
+  }
+
+  let suggestedCategory = 'EMBARQUE ANTECIPADO';
+  if (isTurbo) {
+    suggestedCategory =
+      item.productLine === 'LINHA_2'
+        ? 'LINHA TURBO – ZEALL'
+        : 'LINHA TURBO – NOVO CONCEITO';
+  } else if (isSubstitui) {
+    suggestedCategory = movement.replacesOrder
+      ? `SUBSTITUIÇÃO (EX-PEDIDO ${movement.replacesOrder})`
+      : 'SUBSTITUIÇÃO DE PEDIDO CANCELADO';
+  }
+
+  const suggestedDate =
+    item.dataEntrega && parseISODate(item.dataEntrega)
+      ? item.dataEntrega
+      : validation.expectedStart || todayISO();
+
+  return {
+    isCandidate: true,
+    suggestedCategory,
+    suggestedDate,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Primary Order Identifier (PEDIDO CLIENTE/REPRE priority over internal PEDIDO)
+// ---------------------------------------------------------------------------
+function cleanOrderCandidate(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const norm = s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (['-', '—', '–', 'N/A', 'NA', 'NAO', 'SEM', 'NULL', 'UNDEFINED'].includes(norm)) {
+    return '';
+  }
+  return s;
+}
+
+export function getPrimaryOrderNumber(
+  item: Pick<BatchItem, 'pedidoClienteRep' | 'pedido' | 'isnItemLote'>,
+): string {
+  const rep = cleanOrderCandidate(item.pedidoClienteRep);
+  if (rep) return rep;
+  const internal = cleanOrderCandidate(item.pedido);
+  if (internal) return internal;
+  return cleanOrderCandidate(item.isnItemLote);
+}
+
+export function getSecondaryInternalOrder(
+  item: Pick<BatchItem, 'pedidoClienteRep' | 'pedido'>,
+): string {
+  const rep = cleanOrderCandidate(item.pedidoClienteRep);
+  const internal = cleanOrderCandidate(item.pedido);
+  if (!rep || !internal) return '';
+  return rep.toUpperCase() === internal.toUpperCase() ? '' : internal;
+}
+
+// ---------------------------------------------------------------------------
+// Fabrication Type Normalization (ERP "PROD PROPRIA" / "TERC TOTAL" / "TERC PARCIAL")
+// ---------------------------------------------------------------------------
+export const FABRICATION_LABELS: Record<FabricationType, string> = {
+  INTERNA: 'Interna (Prod. Própria)',
+  TERCEIRIZADA: 'Terceirizada (Terc. Total)',
+  MISTA: 'Mista (Terc. Parcial)',
+};
+
+export const FABRICATION_SHORT_LABELS: Record<FabricationType, string> = {
+  INTERNA: 'Interna',
+  TERCEIRIZADA: 'Terceirizada',
+  MISTA: 'Mista',
+};
+
+export function normalizeFabricationType(raw: unknown): FabricationType {
+  const s = String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[._\-/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+  if (!s) return 'INTERNA';
+
+  // Must check PARCIAL / MISTA before TERC so "TERC PARCIAL" maps to MISTA, not TERCEIRIZADA
+  if (s.includes('PARCIAL') || s.includes('MIST') || s.includes('HIBR')) {
+    return 'MISTA';
+  }
+
+  // "TERC TOTAL", "TERCEIRIZADA", "EXTERNA" -> TERCEIRIZADA
+  if (s.includes('TERC') || s.includes('EXTER') || s.includes('FORNEC')) {
+    return 'TERCEIRIZADA';
+  }
+
+  // "PROD PROPRIA", "PROPRIA", "INTERNA" -> INTERNA
+  if (s.includes('PROPR') || s.includes('INTERN')) {
+    return 'INTERNA';
+  }
+
+  return 'INTERNA';
+}
+
+export function getFabricationShortLabel(value: FabricationType | string | undefined): string {
+  if (!value || value === '—') return '—';
+  const norm = normalizeFabricationType(value);
+  return FABRICATION_SHORT_LABELS[norm];
+}
+
+// ---------------------------------------------------------------------------
+// Production Routing Engine (ETAPA A, B, C, D -> Standardized Sectors)
+// ---------------------------------------------------------------------------
+export function normalizeProductRoutingKey(productCode: string): string {
+  const clean = String(productCode || '')
+    .trim()
+    .toUpperCase();
+  if (!clean) return '';
+  return sanitizeDocId(`PROD_${clean}`);
+}
+
+function toTitleCasePt(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  const lowerWords = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'em', 'com', 'para', 'p/']);
+  return cleaned
+    .toLowerCase()
+    .split(' ')
+    .map((word, idx) => {
+      if (idx > 0 && lowerWords.has(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
+export function normalizeSectorToken(
+  rawToken: string,
+): { sector: ProductionSector; subAssembly: string } | null {
+  const original = String(rawToken || '').replace(/\s+/g, ' ').trim();
+  if (!original || original === '-' || original === '—' || original.toUpperCase() === 'NAO') {
+    return null;
+  }
+
+  const norm = original
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+
+  let sector: ProductionSector | null = null;
+  if (/TAMPOS?/.test(norm)) {
+    sector = 'tampos';
+  } else if (/MARCENAR|USINAG|MADEIR/.test(norm)) {
+    sector = 'marcenaria';
+  } else if (/TAPECAR|ESTOFAR|ESTOFAD|COSTUR/.test(norm)) {
+    sector = 'tapecaria';
+  } else if (/PINTUR|VERNIZ|LAQUEA|ACABAMENT/.test(norm)) {
+    sector = 'pintura';
+  } else if (/EXPEDIC|EMBALAG|EMBARQU/.test(norm)) {
+    sector = 'expedicao';
+  } else if (/ALMOX|TERCEIR|ESTOQU/.test(norm)) {
+    sector = 'almoxarifado';
+  } else if (/MONTAG|ESTRUTUR|\bBASE\b/.test(norm)) {
+    sector = 'montagem';
+  }
+
+  if (!sector) return null;
+
+  // Format clean sub-assembly / instruction text for the shop-floor leader sheet
+  // e.g. "tampo" -> "Tampo", "base montagem" -> "Base", "caixa marcenaria" -> "Caixa", "pinturA" -> "Pintura"
+  const sectorRedundantRegex: Record<ProductionSector, RegExp> = {
+    marcenaria: /\bmarcenaria\b/gi,
+    tampos: /\btampos?\b/gi,
+    montagem: /\bmontagem\b/gi,
+    pintura: /\bpintura\b/gi,
+    tapecaria: /\btape[cç]aria\b/gi,
+    expedicao: /\bexpedi[cç][aã]o\b/gi,
+    almoxarifado: /\balmoxarifado\b/gi,
+  };
+
+  const stripped = original
+    .replace(sectorRedundantRegex[sector], ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const strippedNorm = stripped
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+
+  let cleanSub: string;
+  if (sector === 'tampos' && !stripped) {
+    cleanSub = toTitleCasePt(original); // "Tampo" or "Tampos"
+  } else if (
+    stripped &&
+    strippedNorm !== 'FINAL' &&
+    strippedNorm !== 'GERAL' &&
+    strippedNorm !== 'DE' &&
+    strippedNorm !== 'DA' &&
+    strippedNorm !== 'DO'
+  ) {
+    cleanSub = toTitleCasePt(stripped);
+  } else {
+    cleanSub = toTitleCasePt(original);
+  }
+
+  const subAssembly = cleanSub.slice(0, 120) || PRODUCTION_SECTOR_LABELS[sector];
+  return { sector, subAssembly };
+}
+
+export function parseRoutingStages(
+  etapaA?: string,
+  etapaB?: string,
+  etapaC?: string,
+  etapaD?: string,
+  etapaE?: string,
+): RoutingStage[] {
+  const inputs: Array<{ etapa: RoutingStepCode; raw: string }> = [
+    { etapa: 'A', raw: String(etapaA || '').trim() },
+    { etapa: 'B', raw: String(etapaB || '').trim() },
+    { etapa: 'C', raw: String(etapaC || '').trim() },
+    { etapa: 'D', raw: String(etapaD || '').trim() },
+    { etapa: 'E', raw: String(etapaE || '').trim() },
+  ];
+
+  const stages: RoutingStage[] = [];
+  const usedKeys = new Set<string>();
+
+  for (const { etapa, raw } of inputs) {
+    if (!raw) continue;
+    const rawParts = raw
+      .split(/\s*\+\s*/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    const parsedParts: Array<{ sector: ProductionSector; subAssembly: string }> = [];
+    for (const part of rawParts) {
+      const normalized = normalizeSectorToken(part);
+      if (normalized) {
+        parsedParts.push(normalized);
+      }
+    }
+
+    const isParallel = parsedParts.length > 1;
+    for (const part of parsedParts) {
+      if (stages.length >= 16) break;
+      let key = `${etapa}_${part.sector}`;
+      let suffix = 2;
+      while (usedKeys.has(key)) {
+        key = `${etapa}_${part.sector}_${suffix}`;
+        suffix++;
+      }
+      usedKeys.add(key);
+      stages.push({
+        key,
+        etapa,
+        sector: part.sector,
+        subAssembly: part.subAssembly,
+        parallel: isParallel,
+      });
+    }
+  }
+
+  return stages;
+}
+
+export function hasTapecariaInRouting(
+  stages: RoutingStage[],
+  rawEtapas?: Array<string | undefined>,
+): boolean {
+  if (stages.some((st) => st.sector === 'tapecaria')) {
+    return true;
+  }
+  if (rawEtapas && rawEtapas.length > 0) {
+    return rawEtapas.some((raw) => {
+      if (!raw) return false;
+      const norm = String(raw)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase();
+      return /TAPECAR|ESTOFAR|ESTOFAD|COSTUR/.test(norm);
+    });
+  }
+  return false;
+}
+
+const ETAPA_RANK: Record<RoutingStepCode, number> = { A: 1, B: 2, C: 3, D: 4, E: 5 };
+
+export function getNextStageLabel(stages: RoutingStage[], currentStage: RoutingStage): string {
+  const currentRank = ETAPA_RANK[currentStage.etapa];
+  const laterStages = stages.filter((s) => ETAPA_RANK[s.etapa] > currentRank);
+  if (laterStages.length === 0) {
+    return currentStage.sector === 'expedicao' ? 'Embarque Final' : 'Expedição / Embarque';
+  }
+  const nextRank = Math.min(...laterStages.map((s) => ETAPA_RANK[s.etapa]));
+  const nextGroup = laterStages.filter((s) => ETAPA_RANK[s.etapa] === nextRank);
+  const uniqueNames = Array.from(new Set(nextGroup.map((s) => PRODUCTION_SECTOR_LABELS[s.sector])));
+  return uniqueNames.join(' + ');
+}
+
+export function computeRoutingCompletion(
+  stages: RoutingStage[],
+  stageProgress?: Record<string, StageStatus>,
+): { total: number; done: number; inProgress: number; pct: number } {
+  const total = stages.length;
+  if (total === 0) {
+    return { total: 0, done: 0, inProgress: 0, pct: 0 };
+  }
+  let done = 0;
+  let inProgress = 0;
+  for (const st of stages) {
+    const status = stageProgress?.[st.key] ?? 'pendente';
+    if (status === 'concluido') done++;
+    else if (status === 'em_andamento') inProgress++;
+  }
+  return {
+    total,
+    done,
+    inProgress,
+    pct: Math.round((done / total) * 100),
+  };
+}
+
+export function nextStageStatus(current: StageStatus): StageStatus {
+  if (current === 'pendente') return 'em_andamento';
+  if (current === 'em_andamento') return 'concluido';
+  return 'pendente';
+}
+
+// ---------------------------------------------------------------------------
+// Completion & Overdue Tracking (Baixa de Concluídos & Transporte de Atrasados)
+// ---------------------------------------------------------------------------
+export function isBatchItemCompleted(
+  item: Pick<BatchItem, 'queueStatus' | 'shippingStatus' | 'productionStatus' | 'stageProgress'>,
+  routingStages: RoutingStage[],
+): boolean {
+  if (
+    item.queueStatus === 'embarcado' ||
+    item.shippingStatus === 'embarcado' ||
+    item.productionStatus === 'concluido'
+  ) {
+    return true;
+  }
+  if (routingStages.length > 0) {
+    return routingStages.every((st) => (item.stageProgress?.[st.key] ?? 'pendente') === 'concluido');
+  }
+  return false;
+}
+
+export function computeOverdueInfo(
+  factoryDeadlineDate: string,
+  isCompleted: boolean,
+  referenceTodayISO: string = todayISO(),
+): { isOverdue: boolean; overdueDays: number; label: string } {
+  if (isCompleted || !factoryDeadlineDate || !parseISODate(factoryDeadlineDate)) {
+    return { isOverdue: false, overdueDays: 0, label: '' };
+  }
+  if (factoryDeadlineDate < referenceTodayISO) {
+    const days = Math.max(1, diffCalendarDays(factoryDeadlineDate, referenceTodayISO));
+    return {
+      isOverdue: true,
+      overdueDays: days,
+      label: days === 1 ? 'ATRASADO (1 dia)' : `ATRASADO (${days} dias)`,
+    };
+  }
+  return { isOverdue: false, overdueDays: 0, label: '' };
+}
+
+// ---------------------------------------------------------------------------
+// BI Dashboard Helpers (Região IBGE, Tipo de Lote, Grupo de Produtos)
+// ---------------------------------------------------------------------------
+export type BrazilRegion =
+  | 'Sul'
+  | 'Sudeste'
+  | 'Norte'
+  | 'Nordeste'
+  | 'Centro-Oeste'
+  | 'Sem UF';
+
+export const BRAZIL_REGIONS: Exclude<BrazilRegion, 'Sem UF'>[] = [
+  'Sul',
+  'Sudeste',
+  'Norte',
+  'Nordeste',
+  'Centro-Oeste',
+];
+
+const UF_TO_REGION: Record<string, Exclude<BrazilRegion, 'Sem UF'>> = {
+  // Sul
+  PR: 'Sul',
+  RS: 'Sul',
+  SC: 'Sul',
+  // Sudeste
+  ES: 'Sudeste',
+  MG: 'Sudeste',
+  RJ: 'Sudeste',
+  SP: 'Sudeste',
+  // Norte
+  AC: 'Norte',
+  AM: 'Norte',
+  AP: 'Norte',
+  PA: 'Norte',
+  RO: 'Norte',
+  RR: 'Norte',
+  TO: 'Norte',
+  // Nordeste
+  AL: 'Nordeste',
+  BA: 'Nordeste',
+  CE: 'Nordeste',
+  MA: 'Nordeste',
+  PB: 'Nordeste',
+  PE: 'Nordeste',
+  PI: 'Nordeste',
+  RN: 'Nordeste',
+  SE: 'Nordeste',
+  // Centro-Oeste
+  DF: 'Centro-Oeste',
+  GO: 'Centro-Oeste',
+  MS: 'Centro-Oeste',
+  MT: 'Centro-Oeste',
+};
+
+export function getBrazilRegion(ufOrState: string): BrazilRegion {
+  const uf = normalizeUF(ufOrState);
+  if (!uf) return 'Sem UF';
+  return UF_TO_REGION[uf] ?? 'Sem UF';
+}
+
+export const CANONICAL_LOT_TYPES = [
+  'Regular',
+  'Assistência',
+  'Est. Mercado',
+  'Especiais',
+  'Estoque Franquias',
+  'Protótipo',
+  'Zeall',
+] as const;
+
+export function normalizeTipoLoteLabel(raw: string | undefined): string {
+  const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—') return 'Regular';
+
+  const norm = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+  if (norm === 'REGULAR' || norm.includes('REGULAR')) return 'Regular';
+  if (norm.includes('ASSIST')) return 'Assistência';
+  if (norm.includes('MERCAD')) return 'Est. Mercado';
+  if (norm.includes('FRANQU')) return 'Estoque Franquias';
+  if (norm.includes('ESPECIA')) return 'Especiais';
+  if (norm.includes('PROTOT')) return 'Protótipo';
+  if (norm.includes('ZEALL')) return 'Zeall';
+
+  return toTitleCasePt(cleaned);
+}
+
+export function normalizeProductGroupLabel(
+  grupoProdutos: string | undefined,
+  tipoProduto?: string | undefined,
+): string {
+  const primary = String(grupoProdutos || '').replace(/\s+/g, ' ').trim();
+  const fallback = String(tipoProduto || '').replace(/\s+/g, ' ').trim();
+  const chosen =
+    primary && primary !== '-' && primary !== '—'
+      ? primary
+      : fallback && fallback !== '-' && fallback !== '—'
+        ? fallback
+        : '';
+  if (!chosen) return 'Não informado';
+  return toTitleCasePt(chosen);
+}
+
+export function resolveItemExercise(
+  item: Pick<BatchItem, 'exercicio' | 'lote' | 'dataEntrega'>,
+  batchExercise?: number,
+): string {
+  const ex = String(item.exercicio || '').trim();
+  if (/^\d{4}$/.test(ex)) return ex;
+  if (/^\d{2}$/.test(ex)) return `20${ex}`;
+  if (batchExercise && batchExercise >= 2000) return String(batchExercise);
+  const lotePrefix = String(item.lote || '').trim().match(/^(\d{2})\//);
+  if (lotePrefix) return `20${lotePrefix[1]}`;
+  const dateYear = String(item.dataEntrega || '').trim().match(/^(\d{4})-/);
+  if (dateYear) return dateYear[1];
+  return 'Sem Exercício';
+}
+
+
+
+
+
+

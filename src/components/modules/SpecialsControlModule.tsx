@@ -20,9 +20,13 @@ import {
   buildCalendarWeightMap,
   computeBatchMetrics,
   computeSpecialDeadline,
+  FABRICATION_LABELS,
   formatBRDate,
   formatDecimal,
   formatInt,
+  getFabricationShortLabel,
+  getPrimaryOrderNumber,
+  getSecondaryInternalOrder,
   type ComputedBatchMetrics,
 } from '../../utils/pcpEngine';
 
@@ -232,7 +236,7 @@ export function SpecialsControlModule({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar Nº PES, lote, pedido, produto..."
+              placeholder="Buscar Nº PES, pedido cliente/rep, lote, produto..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -259,8 +263,8 @@ export function SpecialsControlModule({
           >
             <option value="ALL">Categoria: Todas</option>
             <option value="PES">Com Nº PES</option>
-            <option value="TERCEIRIZADA">Fabricação Terceirizada</option>
-            <option value="MISTA">Fabricação Mista</option>
+            <option value="TERCEIRIZADA">{FABRICATION_LABELS.TERCEIRIZADA}</option>
+            <option value="MISTA">{FABRICATION_LABELS.MISTA}</option>
           </select>
 
           <button
@@ -327,7 +331,7 @@ export function SpecialsControlModule({
                           {item.pesCode || item.especiais || 'ESPECIAL'}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-600">
-                          Lote {item.lote} · {item.tipoFabricacao}
+                          Lote {item.lote} · {getFabricationShortLabel(item.tipoFabricacao)}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono">
                           ISN {item.isnItemLote}
@@ -336,13 +340,18 @@ export function SpecialsControlModule({
 
                       <td className="py-3 px-3 align-top max-w-[270px]">
                         <div className="font-medium text-slate-900">
-                          <span className="font-mono text-slate-600 mr-1.5">
-                            Ped. {item.pedido || '—'}
+                          <span className="font-mono font-semibold text-slate-900 mr-1.5">
+                            Ped. {getPrimaryOrderNumber(item) || '—'}
                           </span>
+                          {getSecondaryInternalOrder(item) && (
+                            <span className="font-mono text-[10px] text-slate-400 mr-1.5">
+                              (Int. {getSecondaryInternalOrder(item)})
+                            </span>
+                          )}
                           {item.descricao}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {[item.pedidoClienteRep, item.descricaoPintura, item.opcionais]
+                          {[item.produto, item.descricaoPintura, item.opcionais]
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
@@ -471,8 +480,11 @@ export function SpecialsControlModule({
                   Apontamentos Técnicos — {editingNoteItem.pesCode || editingNoteItem.produto}
                 </h3>
                 <p className="text-xs text-slate-500 font-mono">
-                  Lote {editingNoteItem.lote} · Ped. {editingNoteItem.pedido} · ISN{' '}
-                  {editingNoteItem.isnItemLote}
+                  Lote {editingNoteItem.lote} · Ped. {getPrimaryOrderNumber(editingNoteItem)}
+                  {getSecondaryInternalOrder(editingNoteItem)
+                    ? ` (Int. ${getSecondaryInternalOrder(editingNoteItem)})`
+                    : ''}{' '}
+                  · ISN {editingNoteItem.isnItemLote}
                 </p>
               </div>
               <button

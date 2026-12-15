@@ -86,6 +86,7 @@ service cloud.firestore {
         'line1LeadDays', 'line2ExtraDays',
         'line1ExpStart', 'line1ExpEnd', 'line1PieceGoal', 'line1UpGoal',
         'line2ExpStart', 'line2ExpEnd', 'line2PieceGoal', 'line2UpGoal',
+        'realizedPieces', 'realizedUps',
         'notes', 'status', 'tenantId',
         'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
       ]) &&
@@ -108,6 +109,8 @@ service cloud.firestore {
       (!('line2ExpEnd' in data) || isOptionalDateStr(data.line2ExpEnd)) &&
       (!('line2PieceGoal' in data) || (data.line2PieceGoal is number && data.line2PieceGoal >= 0 && data.line2PieceGoal <= 500000)) &&
       (!('line2UpGoal' in data) || (data.line2UpGoal is number && data.line2UpGoal >= 0 && data.line2UpGoal <= 500000)) &&
+      (!('realizedPieces' in data) || (data.realizedPieces is number && data.realizedPieces >= 0 && data.realizedPieces <= 500000)) &&
+      (!('realizedUps' in data) || (data.realizedUps is number && data.realizedUps >= 0 && data.realizedUps <= 500000)) &&
       data.notes is string && data.notes.size() <= 500 &&
       data.status in ['planejado', 'programado', 'em_producao', 'expedido', 'encerrado'] &&
       data.tenantId == 'pcp_francobachot' &&
@@ -148,6 +151,52 @@ service cloud.firestore {
         (badges.size() == 0 || (badges[0] is string && badges[0].size() <= 80));
     }
 
+    function isValidRoutingStageItem(stage) {
+      return stage is map &&
+        stage.keys().hasAll(['key', 'etapa', 'sector', 'subAssembly', 'parallel']) &&
+        stage.keys().hasOnly(['key', 'etapa', 'sector', 'subAssembly', 'parallel']) &&
+        stage.key is string && stage.key.size() >= 1 && stage.key.size() <= 48 &&
+        stage.etapa in ['A', 'B', 'C', 'D', 'E'] &&
+        stage.sector in ['marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado'] &&
+        stage.subAssembly is string && stage.subAssembly.size() <= 120 &&
+        stage.parallel is bool;
+    }
+
+    function isValidRoutingStages(stages) {
+      return stages is list &&
+        stages.size() <= 16 &&
+        (stages.size() == 0 || isValidRoutingStageItem(stages[0]));
+    }
+
+    function isValidStageProgress(progress) {
+      return progress is map && progress.size() <= 16;
+    }
+
+    function isValidProductRouting(data) {
+      return data.keys().hasAll([
+        'productCode', 'description', 'etapaA', 'etapaB', 'etapaC', 'etapaD',
+        'routingStages', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'productCode', 'description', 'etapaA', 'etapaB', 'etapaC', 'etapaD', 'etapaE',
+        'routingStages', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.productCode is string && data.productCode.size() >= 1 && data.productCode.size() <= 80 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.etapaA is string && data.etapaA.size() <= 120 &&
+      data.etapaB is string && data.etapaB.size() <= 120 &&
+      data.etapaC is string && data.etapaC.size() <= 120 &&
+      data.etapaD is string && data.etapaD.size() <= 120 &&
+      (!('etapaE' in data) || (data.etapaE is string && data.etapaE.size() <= 120)) &&
+      isValidRoutingStages(data.routingStages) &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidBatchItem(data) {
       return data.keys().hasAll([
         'isnItemLote', 'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto',
@@ -161,12 +210,14 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'isnItemLote', 'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto',
-        'grupoProdutos', 'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido',
+        'grupoProdutos', 'linha', 'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido',
         'dataEntrega', 'codCliente', 'lote', 'produto', 'descricao', 'observacoes',
         'descricaoPintura', 'opcionais', 'valorTotalItem', 'upUnitaria', 'upTotal',
         'especiais', 'nomeEstado', 'uf', 'productLine', 'isSpecial', 'pesCode',
         'badges', 'specialStatus', 'engineeringNotes', 'purchaseNotes',
         'productionStatus', 'shippingStatus', 'shippingNotes',
+        'queueOrder', 'queueStatus',
+        'etapaA', 'etapaB', 'etapaC', 'etapaD', 'etapaE', 'routingStages', 'stageProgress',
         'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
       ]) &&
       data.isnItemLote is string && data.isnItemLote.size() >= 1 && data.isnItemLote.size() <= 64 &&
@@ -175,6 +226,7 @@ service cloud.firestore {
       data.tipoLote is string && data.tipoLote.size() <= 80 &&
       data.tipoProduto is string && data.tipoProduto.size() <= 80 &&
       data.grupoProdutos is string && data.grupoProdutos.size() <= 100 &&
+      (!('linha' in data) || (data.linha is string && data.linha.size() <= 100)) &&
       data.tipoFabricacao in ['INTERNA', 'TERCEIRIZADA', 'MISTA'] &&
       data.quantidade is number && data.quantidade >= 0 && data.quantidade <= 1000000 &&
       data.pedidoClienteRep is string && data.pedidoClienteRep.size() <= 120 &&
@@ -203,6 +255,42 @@ service cloud.firestore {
       data.productionStatus in ['pendente', 'em_fabricacao', 'concluido'] &&
       data.shippingStatus in ['pendente', 'separado', 'carregado', 'embarcado'] &&
       data.shippingNotes is string && data.shippingNotes.size() <= 500 &&
+      (!('queueOrder' in data) || (data.queueOrder is number && data.queueOrder >= 0 && data.queueOrder <= 100000)) &&
+      (!('queueStatus' in data) || data.queueStatus in ['na_fila', 'em_producao', 'pronto_embalado', 'embarcado']) &&
+      (!('etapaA' in data) || (data.etapaA is string && data.etapaA.size() <= 120)) &&
+      (!('etapaB' in data) || (data.etapaB is string && data.etapaB.size() <= 120)) &&
+      (!('etapaC' in data) || (data.etapaC is string && data.etapaC.size() <= 120)) &&
+      (!('etapaD' in data) || (data.etapaD is string && data.etapaD.size() <= 120)) &&
+      (!('etapaE' in data) || (data.etapaE is string && data.etapaE.size() <= 120)) &&
+      (!('routingStages' in data) || isValidRoutingStages(data.routingStages)) &&
+      (!('stageProgress' in data) || isValidStageProgress(data.stageProgress)) &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBatchSpecialDeadline(data) {
+      return data.keys().hasAll([
+        'batchCode', 'pedido', 'specialLoadDate', 'specialLoadWeekLabel',
+        'category', 'productionBookPage', 'source', 'notes', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'batchCode', 'pedido', 'specialLoadDate', 'specialLoadWeekLabel',
+        'category', 'productionBookPage', 'source', 'notes', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 32 &&
+      data.pedido is string && data.pedido.size() >= 1 && data.pedido.size() <= 64 &&
+      isValidDateStr(data.specialLoadDate) &&
+      data.specialLoadWeekLabel is string && data.specialLoadWeekLabel.size() <= 64 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 160 &&
+      data.productionBookPage is string && data.productionBookPage.size() <= 24 &&
+      data.source in ['manual', 'planilha'] &&
+      data.notes is string && data.notes.size() <= 300 &&
       data.tenantId == 'pcp_francobachot' &&
       data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
       data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
@@ -266,139 +354,112 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidSectorAccess(data, accessId) {
+      return data.keys().hasAll([
+        'username', 'usernameSlug', 'displayName', 'role', 'sector',
+        'isPrimaryAdmin', 'active', 'passwordHash', 'passwordCipher',
+        'passwordConfigured', 'tenantId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'username', 'usernameSlug', 'displayName', 'role', 'sector',
+        'isPrimaryAdmin', 'active', 'passwordHash', 'passwordCipher',
+        'passwordConfigured', 'tenantId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.username is string && data.username.size() >= 2 && data.username.size() <= 64 &&
+      data.usernameSlug is string && data.usernameSlug == accessId && data.usernameSlug.matches('^[a-z0-9_\\-]+$') &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+      data.role in ['admin_pcp', 'gerencia', 'compras', 'engenharia', 'producao', 'expedicao'] &&
+      data.sector is string && data.sector.size() <= 64 &&
+      data.isPrimaryAdmin is bool &&
+      data.active is bool &&
+      data.passwordHash is string && data.passwordHash.size() <= 256 &&
+      data.passwordCipher is string && data.passwordCipher.size() <= 512 &&
+      data.passwordConfigured is bool &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isTenantDocRead() {
+      return resource == null || existing().tenantId == 'pcp_francobachot';
+    }
+
+    function isTenantDocWrite() {
+      return incoming().tenantId == 'pcp_francobachot';
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
 
     // 1. Production Batches (Cronograma de Lotes & Prazos)
     match /production_batches/{batchId} {
-      allow get: if isVerified() && isValidId(batchId) && (isAdmin() || isActiveMember());
-      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
+      allow get: if isValidId(batchId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(batchId) && isTenantDocWrite();
+      allow delete: if isValidId(batchId) && existing().tenantId == 'pcp_francobachot';
+    }
 
-      allow create: if isVerified() &&
-        isValidId(batchId) &&
-        isValidProductionBatch(incoming()) &&
-        incoming().createdBy == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-
-      allow update: if isVerified() &&
-        isValidId(batchId) &&
-        isValidProductionBatch(incoming()) &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        isAdmin() &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'batchCode', 'exercise', 'salesStartDate', 'salesEndDate', 'pcpScheduleDate',
-          'collectiveVacationDays', 'weeklyPieceGoal', 'weeklyUpGoal', 'baseWeeklyHours',
-          'line1LeadDays', 'line2ExtraDays',
-          'line1ExpStart', 'line1ExpEnd', 'line1PieceGoal', 'line1UpGoal',
-          'line2ExpStart', 'line2ExpEnd', 'line2PieceGoal', 'line2UpGoal',
-          'notes', 'status', 'updatedBy', 'updatedAt'
-        ]);
-
-      allow delete: if isVerified() && isValidId(batchId) && isAdmin();
+    // 1B. Batch Special Deadlines (Pedidos com Prazo Especial / Embarque Antecipado)
+    match /batch_special_deadlines/{deadlineId} {
+      allow get: if isValidId(deadlineId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(deadlineId) && isTenantDocWrite();
+      allow delete: if isValidId(deadlineId) && existing().tenantId == 'pcp_francobachot';
     }
 
     // 2. Factory Calendar Exceptions (Calendário Fabril)
     match /factory_calendar/{exceptionId} {
-      allow get: if isVerified() && isValidId(exceptionId) && (isAdmin() || isActiveMember());
-      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
-
-      allow create: if isVerified() &&
-        isValidId(exceptionId) &&
-        isValidCalendarException(incoming()) &&
-        incoming().createdBy == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-
-      allow update: if isVerified() &&
-        isValidId(exceptionId) &&
-        isValidCalendarException(incoming()) &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        isAdmin() &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'date', 'endDate', 'type', 'workdayWeight', 'title', 'swappedWithDate',
-          'notes', 'updatedBy', 'updatedAt'
-        ]);
-
-      allow delete: if isVerified() && isValidId(exceptionId) && isAdmin();
+      allow get: if isValidId(exceptionId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(exceptionId) && isTenantDocWrite();
+      allow delete: if isValidId(exceptionId) && existing().tenantId == 'pcp_francobachot';
     }
 
     // 3. Batch Items (Programação Geral — keyed by ISN Item Lote)
     match /batch_items/{itemId} {
-      allow get: if isVerified() && isValidId(itemId) && (isAdmin() || isActiveMember());
-      allow list: if isVerified() && existing().tenantId == 'pcp_francobachot';
+      allow get: if isValidId(itemId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(itemId) && isTenantDocWrite();
+      allow delete: if isValidId(itemId) && existing().tenantId == 'pcp_francobachot';
+    }
 
-      allow create: if isVerified() &&
-        isValidId(itemId) &&
-        isValidBatchItem(incoming()) &&
-        incoming().createdBy == request.auth.uid &&
+    // 3B. Product Routings (Memória de Roteiros por Produto / Referência)
+    match /product_routings/{productKey} {
+      allow get: if isValidId(productKey) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(productKey) && isTenantDocWrite();
+      allow delete: if isValidId(productKey) && existing().tenantId == 'pcp_francobachot';
+    }
+
+    // 3C. PCP Workspace Settings (Metas padrão de lotes regulares e Assistência Técnica Final 9)
+    match /pcp_settings/{settingId} {
+      allow get: if isValidId(settingId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create, update: if isValidId(settingId) && isTenantDocWrite();
+      allow delete: if isValidId(settingId) && existing().tenantId == 'pcp_francobachot';
+    }
+
+    // 3D. Sector Accesses (Usuário/Setor + Hash de Senha Exclusiva — Gerenciado por Amanda Zellner)
+    match /sector_accesses/{accessId} {
+      allow get: if isValidId(accessId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create: if isValidId(accessId) &&
+        isValidSectorAccess(incoming(), accessId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-
-      allow update: if isVerified() &&
-        isValidId(itemId) &&
-        isValidBatchItem(incoming()) &&
-        incoming().isnItemLote == existing().isnItemLote &&
-        incoming().createdBy == existing().createdBy &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(accessId) &&
+        isValidSectorAccess(incoming(), accessId) &&
+        incoming().usernameSlug == existing().usernameSlug &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (
-          // Tier 1: Admin PCP full operational update (including re-import upsert)
-          (
-            isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'isnItemPedido', 'exercicio', 'tipoLote', 'tipoProduto', 'grupoProdutos',
-              'tipoFabricacao', 'quantidade', 'pedidoClienteRep', 'pedido', 'dataEntrega',
-              'codCliente', 'lote', 'produto', 'descricao', 'observacoes',
-              'descricaoPintura', 'opcionais', 'valorTotalItem', 'upUnitaria', 'upTotal',
-              'especiais', 'nomeEstado', 'uf', 'productLine', 'isSpecial', 'pesCode',
-              'badges', 'specialStatus', 'engineeringNotes', 'purchaseNotes',
-              'productionStatus', 'shippingStatus', 'shippingNotes', 'updatedBy', 'updatedAt'
-            ])
-          ) ||
-          // Tier 2A: Engenharia updates special status & engineering notes (blocked if already shipped)
-          (
-            hasRole('engenharia') &&
-            existing().shippingStatus != 'embarcado' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'specialStatus', 'engineeringNotes', 'updatedBy', 'updatedAt'
-            ])
-          ) ||
-          // Tier 2B: Compras updates special status & purchase notes (blocked if already shipped)
-          (
-            hasRole('compras') &&
-            existing().shippingStatus != 'embarcado' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'specialStatus', 'purchaseNotes', 'updatedBy', 'updatedAt'
-            ])
-          ) ||
-          // Tier 2C: Produção updates production status & special release status (blocked if already shipped)
-          (
-            hasRole('producao') &&
-            existing().shippingStatus != 'embarcado' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'productionStatus', 'specialStatus', 'updatedBy', 'updatedAt'
-            ])
-          ) ||
-          // Tier 2D: Expedição updates shipping status, notes & missing UF correction (blocked once terminal 'embarcado')
-          (
-            hasRole('expedicao') &&
-            existing().shippingStatus != 'embarcado' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'shippingStatus', 'shippingNotes', 'uf', 'nomeEstado', 'updatedBy', 'updatedAt'
-            ])
-          )
-        );
-
-      allow delete: if isVerified() && isValidId(itemId) && isAdmin();
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'role', 'sector', 'active',
+          'passwordHash', 'passwordCipher', 'passwordConfigured', 'updatedAt'
+        ]);
+      allow delete: if isValidId(accessId) &&
+        existing().tenantId == 'pcp_francobachot' &&
+        existing().isPrimaryAdmin == false;
     }
 
     // 4. User Profiles (Non-PII Role & Sector)

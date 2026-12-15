@@ -1,11 +1,14 @@
 import * as XLSX from 'xlsx';
-import type { BatchItem, FabricationType, SpecialStatus } from '../types/pcp';
+import type { BatchItem, FabricationType, RoutingStage, SpecialStatus } from '../types/pcp';
 import { sanitizeDocId, truncateStr } from '../types/pcp';
 import {
   detectProductLine,
   extractObservationsMetadata,
   formatISODate,
+  getItemMovementStatus,
+  normalizeFabricationType,
   normalizeUF,
+  parseRoutingStages,
 } from './pcpEngine';
 
 export interface ParsedSpreadsheetRow {
@@ -17,6 +20,7 @@ export interface ParsedSpreadsheetRow {
   tipoLote: string;
   tipoProduto: string;
   grupoProdutos: string;
+  linha: string;
   tipoFabricacao: FabricationType;
   quantidade: number;
   pedidoClienteRep: string;
@@ -29,6 +33,11 @@ export interface ParsedSpreadsheetRow {
   observacoes: string;
   descricaoPintura: string;
   opcionais: string;
+  laminadoAp: string;
+  statusPlanilha: string;
+  isAnticipated: boolean;
+  isCancelled: boolean;
+  replacesOrder: string;
   valorTotalItem: number;
   upUnitaria: number;
   upTotal: number;
@@ -40,6 +49,12 @@ export interface ParsedSpreadsheetRow {
   pesCode: string;
   badges: string[];
   defaultSpecialStatus: SpecialStatus;
+  etapaA: string;
+  etapaB: string;
+  etapaC: string;
+  etapaD: string;
+  etapaE: string;
+  routingStages: RoutingStage[];
 }
 
 export const EXPECTED_HEADERS = [
@@ -47,9 +62,10 @@ export const EXPECTED_HEADERS = [
   'TIPO DE LOTE',
   'TIPO DE PRODUTO',
   'GRUPO DE PRODUTOS',
+  'LINHA',
   'TIPO DE FABRICAÇÃO',
   'QUANTIDADE',
-  'PEDIDO CLIENTE/REP',
+  'PEDIDO CLIENTE/REPRE',
   'PEDIDO',
   'DATA ENTREGA',
   'COD CLIENTE',
@@ -59,6 +75,7 @@ export const EXPECTED_HEADERS = [
   'OBSERVAÇÕES',
   'DESCRIÇÃO PINTURA',
   'OPCIONAIS',
+  'OPCIONAL DESCRIÇÃO',
   'VALOR TOTAL ITEM',
   'ISN Item Lote',
   'ISN Item Pedido',
@@ -66,6 +83,11 @@ export const EXPECTED_HEADERS = [
   'UP TOTAL',
   'ESPECIAIS',
   'NOME ESTADO',
+  'ETAPA A',
+  'ETAPA B',
+  'ETAPA C',
+  'ETAPA D',
+  'ETAPA E',
 ] as const;
 
 function normalizeHeader(h: string): string {
@@ -80,27 +102,409 @@ const HEADER_ALIASES: Record<string, string[]> = {
   exercicio: ['EXERCICIO', 'ANOEXERCICIO'],
   tipoLote: ['TIPODELOTE', 'TIPOLOTE'],
   tipoProduto: ['TIPODEPRODUTO', 'TIPOPRODUTO'],
-  grupoProdutos: ['GRUPODEPRODUTOS', 'GRUPOPRODUTOS', 'LINHA', 'COLECAO'],
-  tipoFabricacao: ['TIPODEFABRICACAO', 'TIPOFABRICACAO', 'FABRICACAO'],
+  grupoProdutos: ['GRUPODEPRODUTOS', 'GRUPOPRODUTOS', 'GRUPO'],
+  linha: ['LINHA', 'LINHADEPRODUTO', 'LINHAPRODUTO', 'LINHACOMERCIAL'],
+  tipoFabricacao: ['TIPODEFABRICACAO', 'TIPOFABRICACAO', 'FABRICACAO', 'TIPODEFABR', 'TIPOFABR'],
   quantidade: ['QUANTIDADE', 'QTD', 'QTDE', 'PECAS'],
-  pedidoClienteRep: ['PEDIDOCLIENTEREP', 'PEDIDOCLIENTE', 'CLIENTEREP'],
-  pedido: ['PEDIDO', 'NUMPEDIDO', 'NRPEDIDO'],
-  dataEntrega: ['DATAENTREGA', 'DTENTREGA', 'DATAEXPEDICAO'],
+  pedidoClienteRep: [
+    'PEDIDOCLIENTEREPRE',
+    'PEDIDOCLIENTEREP',
+    'PEDIDOCLIENTEREPR',
+    'PEDIDOCLIENTEREPRES',
+    'PEDIDOCLIENTEREPRESENTANTE',
+    'PEDIDODOCLIENTEREPRE',
+    'PEDIDODOCLIENTEREP',
+    'PEDIDOCLIREPRE',
+    'PEDIDOCLIREP',
+    'PEDCLIENTEREPRE',
+    'PEDCLIENTEREP',
+    'NUMPEDIDOCLIENTEREPRE',
+    'NRPEDIDOCLIENTEREPRE',
+    'NPEDIDOCLIENTEREPRE',
+    'NUMPEDIDOCLIENTEREP',
+    'NRPEDIDOCLIENTEREP',
+    'NPEDIDOCLIENTEREP',
+    'PEDIDOREPRECLIENTE',
+    'PEDIDOREPCLIENTE',
+    'PEDIDOCLIENTE',
+    'CLIENTEREPRE',
+    'CLIENTEREP',
+    'CLIREPRE',
+    'CLIREP',
+    'PEDIDOREPRE',
+    'PEDIDOREP',
+  ],
+  pedido: ['PEDIDO', 'NUMPEDIDO', 'NRPEDIDO', 'PEDIDOINTERNO', 'NPEDIDO'],
+  dataEntrega: ['DATAENTREGA', 'DTENTREGA', 'DATADEENTREGA', 'DATAEXPEDICAO'],
   codCliente: ['CODCLIENTE', 'CODIGOCLIENTE'],
   lote: ['LOTE', 'CODLOTE', 'NRLOTE'],
   produto: ['PRODUTO', 'CODPRODUTO', 'SKU', 'REFERENCIA'],
   descricao: ['DESCRICAO', 'DESCRICAOPRODUTO'],
-  observacoes: ['OBSERVACOES', 'OBS', 'OBSERVACAO'],
+  observacoes: ['OBSERVACOES', 'OBSERVACAO', 'OBS', 'OBSERVACOESITEM', 'OBSITEM'],
   descricaoPintura: ['DESCRICAOPINTURA', 'PINTURA', 'ACABAMENTO'],
   opcionais: ['OPCIONAIS', 'OPCIONAL'],
+  opcionalDescricao: [
+    'OPCIONALDESCRICAO',
+    'DESCRICAOOPCIONAL',
+    'DESCRICAOOPCIONAIS',
+    'OPCIONAISDESCRICAO',
+    'OPCIONALDESC',
+    'DESCOPCIONAL',
+  ],
+  complemento: [
+    'COMPLEMENTO',
+    'COMPLEMENTOPRODUTO',
+    'COMPLEMENTOITEM',
+    'DETALHE',
+    'DETALHEITEM',
+  ],
+  obsItem: ['OBSITEM', 'OBSERVACAOITEM', 'OBSERVACOESITEM'],
+  laminadoCol: ['LAMINADOAP', 'LAMINADO', 'CODLAMINADO', 'CORLAMINADO'],
+  statusPlanilha: ['STATUS', 'SITUACAO', 'STATUSPEDIDO', 'STATUSITEM', 'SITUACAOPEDIDO', 'SITUACAOITEM'],
   valorTotalItem: ['VALORTOTALITEM', 'VALORTOTAL', 'VLRTOTALITEM'],
   isnItemLote: ['ISNITEMLOTE', 'ISNLOTE'],
   isnItemPedido: ['ISNITEMPEDIDO', 'ISNPEDIDO'],
   upUnitaria: ['UPUNITARIA', 'UPUNIT', 'UPUN'],
   upTotal: ['UPTOTAL', 'TOTALUP', 'UPS'],
   especiais: ['ESPECIAIS', 'ESPECIAL', 'PRODUTOESPECIAL'],
-  nomeEstado: ['NOMEESTADO', 'ESTADO', 'UF', 'UFCLIENTE'],
+  // Priority order for state / UF lookup: 1. NOME ESTADO -> 2. UF -> 3. ESTADO
+  nomeEstado: ['NOMEESTADO', 'NOMEDOESTADO', 'ESTADONOME'],
+  ufCol: ['UF', 'UFCLIENTE', 'UFENTREGA', 'SIGLAUF'],
+  estadoCol: ['ESTADO', 'ESTADOCLIENTE', 'ESTADOENTREGA'],
+  // Production routing stages (ETAPA A..E)
+  etapaA: ['ETAPAA', 'ETAPA1', 'ROTEIROA', 'SETORA'],
+  etapaB: ['ETAPAB', 'ETAPA2', 'ROTEIROB', 'SETORB'],
+  etapaC: ['ETAPAC', 'ETAPA3', 'ROTEIROC', 'SETORC'],
+  etapaD: ['ETAPAD', 'ETAPA4', 'ROTEIROD', 'SETORD'],
+  etapaE: ['ETAPAE', 'ETAPA5', 'ROTEIROE', 'SETORE'],
 };
+
+/**
+ * Normalizes the ERP "LINHA" column by stripping ONLY the leading numeric prefix before the hyphen
+ * (e.g. "1 - CLASSIC" -> "CLASSIC", "41 - ENJOY COLORS" -> "ENJOY COLORS", "48 - URBAN" -> "URBAN").
+ * Never guesses from description or collapses distinct line variants.
+ */
+export function normalizeLinhaValue(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—') return '';
+  return cleaned.replace(/^\d+\s*[-–—]+\s*/, '').trim().toUpperCase();
+}
+
+function normalizeAsciiUpper(str: string): string {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .toUpperCase();
+}
+
+/**
+ * Splits ERP "OPCIONAL DESCRIÇÃO" strings into top-level balanced parenthesized blocks
+ * (e.g. "((ESTRUTURA TUBULAR ...) ...) ((LAMINADO AP ...) ...)") and/or delimited segments.
+ */
+function splitOptionalBlocks(raw: string): string[] {
+  const text = String(raw || '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .trim();
+  if (!text) return [];
+
+  const blocks: string[] = [];
+  let depth = 0;
+  let blockStart = -1;
+  let plainStart = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') {
+      if (depth === 0) {
+        const plain = text.slice(plainStart, i).trim();
+        if (plain) {
+          for (const seg of plain.split(/[;\n|]+/)) {
+            const s = seg.trim();
+            if (s) blocks.push(s);
+          }
+        }
+        blockStart = i;
+      }
+      depth++;
+    } else if (ch === ')') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && blockStart !== -1) {
+          blocks.push(text.slice(blockStart, i + 1).trim());
+          blockStart = -1;
+          plainStart = i + 1;
+        }
+      }
+    }
+  }
+
+  const tail =
+    depth > 0 && blockStart !== -1 ? text.slice(blockStart).trim() : text.slice(plainStart).trim();
+  if (tail) {
+    for (const seg of tail.split(/[;\n|]+/)) {
+      const s = seg.trim();
+      if (s) blocks.push(s);
+    }
+  }
+
+  if (blocks.length === 1 && blocks[0].startsWith('(') && blocks[0].endsWith(')')) {
+    const inner = blocks[0].slice(1, -1).trim();
+    if (inner.includes('((')) {
+      const nested = splitOptionalBlocks(inner);
+      if (nested.length > 1) return nested;
+    }
+  }
+
+  return blocks.length > 0 ? blocks : [text];
+}
+
+export const LAMINADO_AP_ESPECIAL_FALLBACK = 'Especial (ver Obs.)';
+
+const LAMINATE_FILLER_TOKENS = new Set([
+  'LAMINADO',
+  'LAMINADO AP',
+  'GENERICO',
+  'STD',
+  'TX',
+  'MT',
+  'BR',
+  'FOSCO',
+  'BRILHO',
+  'PERTECH',
+  'FORMICA',
+  'FORMILINE',
+  'AP',
+]);
+
+function extractPpOrLCode(normText: string): string {
+  const match = normText.match(/\b(?:(PP)[\s-]*(\d{1,5}[A-Z]?)|(L)[\s-]*(\d{2,5}[A-Z]?))\b/);
+  if (!match) return '';
+  if (match[1] && match[2]) return `${match[1]} ${match[2]}`;
+  if (match[3] && match[4]) return `${match[3]} ${match[4]}`;
+  return '';
+}
+
+function extractDottedCode(normText: string): string {
+  // Match ERP dotted codes like "0002.005.0356" (at least 2 dots to avoid client order numbers like "304.000786")
+  const match = normText.match(/\b(\d{2,6}(?:\.\d{2,6}){2,3})\b/);
+  return match ? match[1] : '';
+}
+
+function extractTextAfterLaminadoSlash(rawText: string): string {
+  // Look for explicit "LAMINADO AP / ..." or "LAMINADO AP - ..." descriptor when no PP/L/dotted code exists
+  const cleanRaw = String(rawText || '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .replace(/[()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanRaw) return '';
+
+  const match = cleanRaw.match(/LAMINADO\s*A\.?P\.?\s*[/:\-–—]\s*(.+)$/i);
+  if (!match || !match[1]) return '';
+
+  const rawTail = match[1].trim();
+  const segments = rawTail
+    .split(/[/;|]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const seg of segments) {
+    const normSeg = normalizeAsciiUpper(seg);
+    if (!normSeg || normSeg.length < 2) continue;
+    if (LAMINATE_FILLER_TOKENS.has(normSeg)) continue;
+    // Skip dimensions like 3080X1250MM or 80X80
+    if (/^\d+\s*[X×]\s*\d+(?:\s*MM|\s*CM)?$/.test(normSeg)) continue;
+    // Skip PES tags or purely numeric short specs
+    if (/^(?:N[º°O]?\s*)?PES\b/.test(normSeg)) continue;
+    return truncateStr(seg.replace(/\s+/g, ' ').trim(), 40);
+  }
+
+  return '';
+}
+
+function extractCodeFromLaminadoBlock(block: string): string {
+  let content = block.trim();
+  // Unwrap single outer balanced parenthesis wrapper
+  if (content.startsWith('(') && content.endsWith(')')) {
+    let depth = 0;
+    let wrapsEntire = true;
+    for (let i = 0; i < content.length; i++) {
+      if (content[i] === '(') depth++;
+      else if (content[i] === ')') depth--;
+      if (depth === 0 && i < content.length - 1) {
+        wrapsEntire = false;
+        break;
+      }
+    }
+    if (wrapsEntire) {
+      content = content.slice(1, -1).trim();
+    }
+  }
+
+  // Strip leading generic descriptor parenthetical like "(LAMINADO AP GENERICO / STD / TX / 3080X1250MM)"
+  const concrete = content.replace(/^\([^)]*\)\s*/, '').trim() || content;
+  const normConcrete = normalizeAsciiUpper(concrete);
+
+  // Isolate segment after "LAMINADO AP" inside the concrete assignment to avoid unrelated prefixes
+  const lamRegex = /\bLAMINADO\s*A\.?P\.?\b/;
+  const lamMatch = normConcrete.match(lamRegex);
+  const afterLam =
+    lamMatch && lamMatch.index !== undefined
+      ? normConcrete.slice(lamMatch.index + lamMatch[0].length)
+      : normConcrete;
+
+  // 1. Prefer PP or L laminate reference code after "LAMINADO AP" (e.g. "PP 2151", "PP 7949", "L 147", "PP 15")
+  const afterCode = extractPpOrLCode(afterLam);
+  if (afterCode) return afterCode;
+
+  // 2. Fallback: dotted ERP code immediately following or preceding "LAMINADO AP" (e.g. "0002.005.0356")
+  const dottedAfter = extractDottedCode(afterLam);
+  if (dottedAfter) return dottedAfter;
+
+  const precedingDotted = normConcrete.match(
+    /\b(\d{2,6}(?:\.\d{2,6}){2,3})\s*[-–—:/]?\s*LAMINADO\s*A\.?P\.?\b/,
+  );
+  if (precedingDotted) return precedingDotted[1];
+
+  // 3. If no unrelated block words exist in this block, allow PP/L or dotted code anywhere in concrete
+  if (!/\b(ESTRUTURA|TUBULAR)\b/.test(normConcrete)) {
+    const anyPpOrL = extractPpOrLCode(normConcrete);
+    if (anyPpOrL) return anyPpOrL;
+    const anyDotted = extractDottedCode(normConcrete);
+    if (anyDotted) return anyDotted;
+  }
+
+  // 4. Fallback: descriptive text right after "LAMINADO AP /" (e.g. "LAMINADO AP / Freijó Pertech")
+  const afterSlashText = extractTextAfterLaminadoSlash(concrete);
+  if (afterSlashText) return afterSlashText;
+
+  return '';
+}
+
+function extractLaminadoFromOptionalSource(source: string, hasLamInDesc: boolean): string {
+  if (!source.trim()) return '';
+  const lamRegex = /\bLAMINADO\s*A\.?P\.?\b/;
+  const blocks = splitOptionalBlocks(source);
+  const lamBlocks = blocks.filter((b) => lamRegex.test(normalizeAsciiUpper(b)));
+
+  const candidateBlocks =
+    lamBlocks.length > 0
+      ? lamBlocks
+      : hasLamInDesc
+        ? blocks.filter((b) => {
+            const u = normalizeAsciiUpper(b);
+            if (
+              /\b(ESTRUTURA|TUBULAR|TECIDO|ESPUMA|COURO|CORDA|SAPATA|RODIZIO|PINTURA|VERNIZ)\b/.test(
+                u,
+              ) &&
+              !/\bLAMINADO\b/.test(u)
+            ) {
+              return false;
+            }
+            return /\bLAMINADO\b|\bPP[\s-]*\d{1,5}\b|\bL[\s-]*\d{2,5}\b|\b\d{2,6}(?:\.\d{2,6}){2,3}\b/.test(
+              u,
+            );
+          })
+        : [];
+
+  const codes: string[] = [];
+  for (const blk of candidateBlocks) {
+    const code = extractCodeFromLaminadoBlock(blk);
+    if (code && !codes.includes(code)) {
+      codes.push(code);
+    }
+  }
+  return truncateStr(codes.join(' / '), 80);
+}
+
+/**
+ * Extracts a compact Laminado AP reference code in strict priority order:
+ * 1) "OPCIONAL DESCRIÇÃO", "OPCIONAL"/"OPCIONAIS", and extra optional/complement/obs columns
+ *    ("OBS ITEM", "COMPLEMENTO", "OBSERVAÇÃO ITEM", "OBSERVAÇÕES"): isolates "LAMINADO AP"
+ *    and extracts "PP 2151", "PP 7949", "L 147", "0002.005.0356", or text after "LAMINADO AP /".
+ * 2) "DESCRIÇÃO": if description contains "LAMINADO AP" with a code (e.g. "LAMINADO AP / PP 7987",
+ *    "LAMINADO AP / L 147", "PP 15") or descriptive text after "LAMINADO AP /", extracts it.
+ * 3) If "DESCRIÇÃO" contains "LAMINADO AP" without any standard code (e.g. PES items),
+ *    returns "Especial (ver Obs.)".
+ */
+export function extractLaminadoAp(
+  descricao: unknown,
+  opcionalDescricao: unknown,
+  opcionais?: unknown,
+  extraSources?: unknown[],
+): string {
+  const descStr = String(descricao ?? '');
+  const optDescStr = String(opcionalDescricao ?? '');
+  const optShortStr = String(opcionais ?? '');
+  const extraStrs = (extraSources || [])
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+
+  const normDesc = normalizeAsciiUpper(descStr);
+  const lamRegex = /\bLAMINADO\s*A\.?P\.?\b/;
+  const hasLamInDesc = lamRegex.test(normDesc);
+  const hasLamInAnySource =
+    hasLamInDesc ||
+    lamRegex.test(normalizeAsciiUpper(optDescStr)) ||
+    lamRegex.test(normalizeAsciiUpper(optShortStr)) ||
+    extraStrs.some((s) => lamRegex.test(normalizeAsciiUpper(s)));
+
+  if (!hasLamInAnySource) {
+    return '';
+  }
+
+  // 1st priority: OPCIONAL DESCRIÇÃO -> OPCIONAL/OPCIONAIS -> extra optional/complement/obs columns
+  const orderedSources = [optDescStr, optShortStr, ...extraStrs].filter((s) => s.trim().length > 0);
+  for (const src of orderedSources) {
+    const found = extractLaminadoFromOptionalSource(src, hasLamInDesc);
+    if (found) return found;
+  }
+
+  // 2nd priority: DESCRIÇÃO containing "LAMINADO AP" + code (e.g. "LAMINADO AP / PP 7987", "L 147", "PP 15")
+  if (hasLamInDesc) {
+    const descMatch = normDesc.match(lamRegex);
+    const afterLamInDesc =
+      descMatch && descMatch.index !== undefined
+        ? normDesc.slice(descMatch.index + descMatch[0].length)
+        : normDesc;
+
+    const codeAfterDesc = extractPpOrLCode(afterLamInDesc) || extractDottedCode(afterLamInDesc);
+    if (codeAfterDesc) return truncateStr(codeAfterDesc, 80);
+
+    const codeAnywhereInDesc = extractPpOrLCode(normDesc) || extractDottedCode(normDesc);
+    if (codeAnywhereInDesc) return truncateStr(codeAnywhereInDesc, 80);
+
+    const textAfterSlashInDesc = extractTextAfterLaminadoSlash(descStr);
+    if (textAfterSlashInDesc) return truncateStr(textAfterSlashInDesc, 80);
+
+    // 3rd priority: DESCRIÇÃO has "LAMINADO AP" but no standard code (e.g. Nº PES custom laminate)
+    return LAMINADO_AP_ESPECIAL_FALLBACK;
+  }
+
+  return '';
+}
+
+/**
+ * Returns optional text safe for compact tables/PDFs: suppresses raw verbose ERP optional dumps
+ * (such as "((LAMINADO AP GENERICO ...))") when a clean Laminado AP code is already shown.
+ */
+export function cleanOptionalDisplay(opcionais: string, laminadoAp?: string): string {
+  const raw = String(opcionais || '').trim();
+  if (!raw) return '';
+  if (
+    laminadoAp &&
+    (raw.startsWith('((') ||
+      /\bLAMINADO\s*A\.?P\.?\s*GENERICO\b/i.test(normalizeAsciiUpper(raw)) ||
+      (raw.includes('((') && raw.includes('))')))
+  ) {
+    return '';
+  }
+  return raw;
+}
 
 function parseBrazilianNumber(raw: unknown): number {
   if (typeof raw === 'number') {
@@ -127,46 +531,77 @@ function parseBrazilianNumber(raw: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
-function parseExcelDate(raw: unknown): string {
-  if (raw === null || raw === undefined || raw === '') return '';
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return formatISODate(raw);
+function buildValidatedISO(yearNum: number, monthNum: number, dayNum: number): string {
+  if (
+    !Number.isInteger(yearNum) ||
+    !Number.isInteger(monthNum) ||
+    !Number.isInteger(dayNum) ||
+    yearNum < 2000 ||
+    yearNum > 2100 ||
+    monthNum < 1 ||
+    monthNum > 12 ||
+    dayNum < 1 ||
+    dayNum > 31
+  ) {
+    return '';
   }
-  if (typeof raw === 'number' && raw > 25000 && raw < 80000) {
-    // Excel serial date
-    const parsed = XLSX.SSF.parse_date_code(raw);
-    if (parsed && parsed.y && parsed.m && parsed.d) {
-      return `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
-    }
-  }
-  const str = String(raw).trim();
-  // YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
-  }
-  // DD/MM/YYYY or DD-MM-YYYY
-  const br = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
-  if (br) {
-    const day = br[1].padStart(2, '0');
-    const month = br[2].padStart(2, '0');
-    let year = br[3];
-    if (year.length === 2) {
-      year = `20${year}`;
-    }
-    return `${year}-${month}-${day}`;
-  }
-  return '';
+  return `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
 }
 
-function normalizeFabricationType(raw: unknown): FabricationType {
-  const s = String(raw || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toUpperCase();
-  if (s.includes('TERC') || s.includes('EXTER')) return 'TERCEIRIZADA';
-  if (s.includes('MIST') || s.includes('HIBR')) return 'MISTA';
-  return 'INTERNA';
+function parseExcelDate(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+
+  // Pure Excel serial number (no timezone offset drift)
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 25000 && raw < 80000) {
+    const parsed = XLSX.SSF.parse_date_code(raw);
+    if (parsed && parsed.y && parsed.m && parsed.d) {
+      return buildValidatedISO(parsed.y, parsed.m, parsed.d);
+    }
+  }
+
+  // Fallback if Date object is passed (prefer UTC components if anchored to UTC midnight)
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    if (raw.getUTCHours() === 0 && raw.getUTCMinutes() === 0 && raw.getUTCSeconds() === 0) {
+      return buildValidatedISO(raw.getUTCFullYear(), raw.getUTCMonth() + 1, raw.getUTCDate());
+    }
+    return formatISODate(raw);
+  }
+
+  const str = String(raw)
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .trim();
+  if (!str) return '';
+
+  // Numeric Excel serial passed as string (e.g. "46462" or "46462.5")
+  if (/^\d{5}(?:[.,]\d+)?$/.test(str)) {
+    const serial = Number(str.replace(',', '.'));
+    if (serial > 25000 && serial < 80000) {
+      const parsed = XLSX.SSF.parse_date_code(serial);
+      if (parsed && parsed.y && parsed.d && parsed.m) {
+        return buildValidatedISO(parsed.y, parsed.m, parsed.d);
+      }
+    }
+  }
+
+  // ISO format YYYY-MM-DD (or YYYY/MM/DD)
+  const iso = str.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if (iso) {
+    return buildValidatedISO(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+
+  // Brazilian format DD/MM/YYYY, DD-MM-YYYY, or DD.MM.YYYY (never invert day & month!)
+  const br = str.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})/);
+  if (br) {
+    const dayNum = Number(br[1]);
+    const monthNum = Number(br[2]);
+    let yearNum = Number(br[3]);
+    if (br[3].length === 2) {
+      yearNum += 2000;
+    }
+    return buildValidatedISO(yearNum, monthNum, dayNum);
+  }
+
+  return '';
 }
 
 export async function parseGeneralScheduleFile(file: File): Promise<{
@@ -174,58 +609,212 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
   skippedRows: number;
   detectedColumns: string[];
   missingKeyColumns: string[];
+  mappedColumns: {
+    pedidoClienteRepHeader: string;
+    pedidoHeader: string;
+    ufHeader: string;
+    linhaHeader: string;
+    opcionalDescricaoHeader: string;
+  };
 }> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
+  // cellDates: false ensures Excel serial dates are decoded cleanly via XLSX.SSF.parse_date_code
+  // without UTC/local timezone shifts, and Brazilian DD/MM/YYYY strings are never inverted.
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+  if (workbook.SheetNames.length === 0) {
     throw new Error('Planilha vazia: nenhuma aba encontrada.');
   }
-  const sheet = workbook.Sheets[firstSheetName];
-  const rawObjects = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+
+  const allAliasSet = new Set(Object.values(HEADER_ALIASES).flat());
+
+  // Pick the best sheet and header row (supports title/filter rows above the actual header)
+  let bestSheetName = workbook.SheetNames[0];
+  let bestMatrix: unknown[][] = [];
+  let headerRowIdx = 0;
+  let bestScore = -1;
+
+  for (const sheetName of workbook.SheetNames) {
+    const candidateSheet = workbook.Sheets[sheetName];
+    const candidateMatrix = XLSX.utils.sheet_to_json<unknown[]>(candidateSheet, {
+      header: 1,
+      defval: '',
+      raw: true,
+    });
+    for (let r = 0; r < Math.min(25, candidateMatrix.length); r++) {
+      const rowCells = candidateMatrix[r];
+      if (!Array.isArray(rowCells)) continue;
+      let score = 0;
+      for (const cell of rowCells) {
+        const norm = normalizeHeader(String(cell ?? ''));
+        if (norm && allAliasSet.has(norm)) score++;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSheetName = sheetName;
+        bestMatrix = candidateMatrix;
+        headerRowIdx = r;
+      }
+    }
+    if (bestScore >= 5) break;
+  }
+
+  const sheet = workbook.Sheets[bestSheetName];
+  const matrix = bestMatrix;
+  if (matrix.length === 0) {
+    throw new Error('A planilha não contém registros.');
+  }
+
+  // Also read formatted display strings (raw: false) so codes like "304.000780" or "171.000.411"
+  // keep their exact Excel formatting without numeric truncation.
+  const formattedMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
     defval: '',
-    raw: true,
+    raw: false,
   });
 
-  if (rawObjects.length === 0) {
+  const rawHeaderRow = (matrix[headerRowIdx] || []).map((c) => String(c ?? '').trim());
+  const dataRows = matrix.slice(headerRowIdx + 1);
+  const formattedDataRows = formattedMatrix.slice(headerRowIdx + 1);
+
+  if (dataRows.length === 0) {
     throw new Error('A planilha não contém registros abaixo do cabeçalho.');
   }
 
-  // Build column map from normalized headers
-  const firstRowKeys = Object.keys(rawObjects[0]);
-  const headerMap = new Map<string, string>();
-  for (const originalKey of firstRowKeys) {
-    const norm = normalizeHeader(originalKey);
-    for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
-      if (aliases.includes(norm) && !headerMap.has(field)) {
-        headerMap.set(field, originalKey);
+  // Build column index map respecting alias priority order
+  const colIndexMap = new Map<string, number>();
+  const detectedColumns: string[] = [];
+
+  for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
+    for (const alias of aliases) {
+      const foundIdx = rawHeaderRow.findIndex((h) => normalizeHeader(h) === alias);
+      if (foundIdx !== -1) {
+        colIndexMap.set(field, foundIdx);
+        detectedColumns.push(rawHeaderRow[foundIdx]);
+        break;
       }
     }
   }
 
-  const missingKeyColumns: string[] = [];
-  if (!headerMap.has('isnItemLote')) missingKeyColumns.push('ISN Item Lote');
-  if (!headerMap.has('lote')) missingKeyColumns.push('LOTE');
+  // Fallback fuzzy detection for "PEDIDO CLIENTE/REPRE" variations (e.g. "PED. CLIENTE / REPRE.")
+  // Strictly exclude columns already matched to internal PEDIDO, COD CLIENTE, or ISN fields.
+  if (!colIndexMap.has('pedidoClienteRep')) {
+    const excludedCols = new Set<number>();
+    for (const f of ['pedido', 'codCliente', 'isnItemPedido', 'isnItemLote']) {
+      const idx = colIndexMap.get(f);
+      if (idx !== undefined) excludedCols.add(idx);
+    }
+    const fuzzyIdx = rawHeaderRow.findIndex((h, i) => {
+      if (excludedCols.has(i)) return false;
+      const norm = normalizeHeader(h);
+      if (!norm) return false;
+      return (
+        (norm.includes('PED') && (norm.includes('CLI') || norm.includes('REP'))) ||
+        (norm.includes('CLI') && norm.includes('REP'))
+      );
+    });
+    if (fuzzyIdx !== -1) {
+      colIndexMap.set('pedidoClienteRep', fuzzyIdx);
+      detectedColumns.push(rawHeaderRow[fuzzyIdx]);
+    }
+  }
 
-  const getVal = (row: Record<string, unknown>, field: string): unknown => {
-    const col = headerMap.get(field);
-    return col ? row[col] : '';
+  // Also collect ALL secondary optional / obs / complement / laminado columns present in the sheet
+  // so none are missed even when the sheet has multiple columns (e.g. "OPCIONAL DESCRIÇÃO" + "OPCIONAL" + "OBS ITEM" + "COMPLEMENTO").
+  const extraLaminateColIndices: number[] = [];
+  const primaryOptDescIdx = colIndexMap.get('opcionalDescricao');
+  const primaryOpcIdx = colIndexMap.get('opcionais');
+  const primaryDescIdx = colIndexMap.get('descricao');
+  rawHeaderRow.forEach((h, i) => {
+    if (i === primaryOptDescIdx || i === primaryOpcIdx || i === primaryDescIdx) return;
+    const norm = normalizeHeader(h);
+    if (!norm) return;
+    if (
+      norm.includes('LAMINADO') ||
+      norm.includes('OPCIONAL') ||
+      norm.includes('OPCIONAIS') ||
+      norm.includes('COMPLEMENTO') ||
+      norm.includes('OBSITEM') ||
+      norm.includes('OBSERVACAO') ||
+      norm.includes('OBSERVACOES') ||
+      norm === 'OBS'
+    ) {
+      extraLaminateColIndices.push(i);
+    }
+  });
+
+  const getCellTextByIdx = (rowIdx: number, rawRow: unknown[], colIdx: number): string => {
+    const fmtRow = formattedDataRows[rowIdx];
+    const fmtCell = Array.isArray(fmtRow) ? fmtRow[colIdx] : undefined;
+    if (fmtCell !== undefined && fmtCell !== null && String(fmtCell).trim() !== '') {
+      return String(fmtCell).trim();
+    }
+    const rawCell = rawRow[colIdx];
+    return rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : '';
+  };
+
+  const mappedColumns = {
+    pedidoClienteRepHeader:
+      colIndexMap.has('pedidoClienteRep') ? rawHeaderRow[colIndexMap.get('pedidoClienteRep')!] : '',
+    pedidoHeader: colIndexMap.has('pedido') ? rawHeaderRow[colIndexMap.get('pedido')!] : '',
+    ufHeader:
+      colIndexMap.has('nomeEstado')
+        ? rawHeaderRow[colIndexMap.get('nomeEstado')!]
+        : colIndexMap.has('ufCol')
+          ? rawHeaderRow[colIndexMap.get('ufCol')!]
+          : colIndexMap.has('estadoCol')
+            ? rawHeaderRow[colIndexMap.get('estadoCol')!]
+            : '',
+    linhaHeader: colIndexMap.has('linha') ? rawHeaderRow[colIndexMap.get('linha')!] : '',
+    opcionalDescricaoHeader: colIndexMap.has('opcionalDescricao')
+      ? rawHeaderRow[colIndexMap.get('opcionalDescricao')!]
+      : colIndexMap.has('laminadoCol')
+        ? rawHeaderRow[colIndexMap.get('laminadoCol')!]
+        : colIndexMap.has('complemento')
+          ? rawHeaderRow[colIndexMap.get('complemento')!]
+          : '',
+  };
+
+  const missingKeyColumns: string[] = [];
+  if (!colIndexMap.has('isnItemLote')) missingKeyColumns.push('ISN Item Lote');
+  if (!colIndexMap.has('lote')) missingKeyColumns.push('LOTE');
+
+  const getVal = (row: unknown[], field: string): unknown => {
+    const colIdx = colIndexMap.get(field);
+    return colIdx !== undefined ? row[colIdx] ?? '' : '';
+  };
+
+  const getTextVal = (rowIdx: number, rawRow: unknown[], field: string): string => {
+    const colIdx = colIndexMap.get(field);
+    if (colIdx === undefined) return '';
+    const fmtRow = formattedDataRows[rowIdx];
+    const fmtCell = Array.isArray(fmtRow) ? fmtRow[colIdx] : undefined;
+    if (fmtCell !== undefined && fmtCell !== null && String(fmtCell).trim() !== '') {
+      return String(fmtCell).trim();
+    }
+    const rawCell = rawRow[colIdx];
+    return rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : '';
   };
 
   const rows: ParsedSpreadsheetRow[] = [];
   let skippedRows = 0;
 
-  rawObjects.forEach((rawRow, idx) => {
-    const isnItemLote = truncateStr(getVal(rawRow, 'isnItemLote'), 64);
-    const lote = truncateStr(getVal(rawRow, 'lote'), 32);
+  dataRows.forEach((rawRow, idx) => {
+    if (!Array.isArray(rawRow)) {
+      skippedRows++;
+      return;
+    }
+
+    const isnItemLote = truncateStr(getTextVal(idx, rawRow, 'isnItemLote'), 64);
+    const lote = truncateStr(getTextVal(idx, rawRow, 'lote'), 32);
 
     if (!isnItemLote || !lote) {
       skippedRows++;
       return;
     }
 
-    const grupoProdutos = truncateStr(getVal(rawRow, 'grupoProdutos'), 100);
-    const tipoProduto = truncateStr(getVal(rawRow, 'tipoProduto'), 80);
+    const grupoProdutos = truncateStr(getTextVal(idx, rawRow, 'grupoProdutos'), 100);
+    const linha = truncateStr(normalizeLinhaValue(getTextVal(idx, rawRow, 'linha')), 100);
+    const tipoProduto = truncateStr(getTextVal(idx, rawRow, 'tipoProduto'), 80);
     const tipoLote = truncateStr(getVal(rawRow, 'tipoLote'), 80);
     const produto = truncateStr(getVal(rawRow, 'produto'), 80);
     const descricao = truncateStr(getVal(rawRow, 'descricao'), 300);
@@ -244,13 +833,44 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
       Math.min(100000000, parseBrazilianNumber(getVal(rawRow, 'valorTotalItem'))),
     );
 
-    const nomeEstado = truncateStr(getVal(rawRow, 'nomeEstado'), 64);
-    const uf = normalizeUF(nomeEstado);
-    const productLine = detectProductLine(grupoProdutos, tipoProduto, descricao, produto, tipoLote);
-    const { pesCode, badges, isSpecial } = extractObservationsMetadata(
+    // Priority lookup for State / UF: 1) NOME ESTADO -> 2) UF -> 3) ESTADO
+    const rawNomeEstado = truncateStr(getVal(rawRow, 'nomeEstado'), 64);
+    const rawUfCol = truncateStr(getVal(rawRow, 'ufCol'), 64);
+    const rawEstadoCol = truncateStr(getVal(rawRow, 'estadoCol'), 64);
+
+    const stateCandidates = [rawNomeEstado, rawUfCol, rawEstadoCol].filter(Boolean);
+    let uf = '';
+    let nomeEstado = stateCandidates[0] || '';
+    for (const candidate of stateCandidates) {
+      const resolved = normalizeUF(candidate);
+      if (resolved) {
+        uf = resolved;
+        nomeEstado = candidate;
+        break;
+      }
+    }
+
+    const statusPlanilha = truncateStr(getTextVal(idx, rawRow, 'statusPlanilha'), 80);
+
+    const productLine = detectProductLine(
+      `${linha} ${grupoProdutos}`.trim(),
+      tipoProduto,
+      descricao,
+      produto,
+      tipoLote,
+    );
+    const {
+      pesCode,
+      badges,
+      isSpecial,
+      isAnticipated,
+      isCancelled,
+      replacesOrder,
+    } = extractObservationsMetadata(
       observacoes,
       especiais,
       tipoFabricacao,
+      statusPlanilha,
     );
 
     const defaultSpecialStatus: SpecialStatus = !isSpecial
@@ -261,27 +881,51 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
           ? 'em_terceiros'
           : 'aguardando_compra';
 
+    const etapaA = truncateStr(getVal(rawRow, 'etapaA'), 120);
+    const etapaB = truncateStr(getVal(rawRow, 'etapaB'), 120);
+    const etapaC = truncateStr(getVal(rawRow, 'etapaC'), 120);
+    const etapaD = truncateStr(getVal(rawRow, 'etapaD'), 120);
+    const etapaE = truncateStr(getVal(rawRow, 'etapaE'), 120);
+    const routingStages = parseRoutingStages(etapaA, etapaB, etapaC, etapaD, etapaE);
+
     rows.push({
-      rowIndex: idx + 2,
+      rowIndex: headerRowIdx + idx + 2,
       docId: sanitizeDocId(isnItemLote),
       isnItemLote,
-      isnItemPedido: truncateStr(getVal(rawRow, 'isnItemPedido'), 64),
-      exercicio: truncateStr(getVal(rawRow, 'exercicio'), 16),
+      isnItemPedido: truncateStr(getTextVal(idx, rawRow, 'isnItemPedido'), 64),
+      exercicio: truncateStr(getTextVal(idx, rawRow, 'exercicio'), 16),
       tipoLote,
       tipoProduto,
       grupoProdutos,
+      linha,
       tipoFabricacao,
       quantidade,
-      pedidoClienteRep: truncateStr(getVal(rawRow, 'pedidoClienteRep'), 120),
-      pedido: truncateStr(getVal(rawRow, 'pedido'), 64),
+      pedidoClienteRep: truncateStr(getTextVal(idx, rawRow, 'pedidoClienteRep'), 120),
+      pedido: truncateStr(getTextVal(idx, rawRow, 'pedido'), 64),
       dataEntrega: parseExcelDate(getVal(rawRow, 'dataEntrega')),
-      codCliente: truncateStr(getVal(rawRow, 'codCliente'), 64),
+      codCliente: truncateStr(getTextVal(idx, rawRow, 'codCliente'), 64),
       lote,
-      produto,
+      produto: truncateStr(getTextVal(idx, rawRow, 'produto'), 80),
       descricao,
       observacoes,
       descricaoPintura: truncateStr(getVal(rawRow, 'descricaoPintura'), 200),
       opcionais: truncateStr(getVal(rawRow, 'opcionais'), 300),
+      laminadoAp: extractLaminadoAp(
+        descricao,
+        getTextVal(idx, rawRow, 'opcionalDescricao') || getVal(rawRow, 'opcionalDescricao'),
+        getTextVal(idx, rawRow, 'opcionais') || getVal(rawRow, 'opcionais'),
+        [
+          getTextVal(idx, rawRow, 'laminadoCol'),
+          getTextVal(idx, rawRow, 'complemento'),
+          getTextVal(idx, rawRow, 'obsItem'),
+          observacoes,
+          ...extraLaminateColIndices.map((ci) => getCellTextByIdx(idx, rawRow, ci)),
+        ],
+      ),
+      statusPlanilha,
+      isAnticipated,
+      isCancelled,
+      replacesOrder,
       valorTotalItem,
       upUnitaria,
       upTotal,
@@ -293,14 +937,21 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
       pesCode,
       badges,
       defaultSpecialStatus,
+      etapaA,
+      etapaB,
+      etapaC,
+      etapaD,
+      etapaE,
+      routingStages,
     });
   });
 
   return {
     rows,
     skippedRows,
-    detectedColumns: Array.from(headerMap.values()),
+    detectedColumns,
     missingKeyColumns,
+    mappedColumns,
   };
 }
 
@@ -310,11 +961,12 @@ export function downloadSampleScheduleWorkbook(): void {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'CADEIRA',
-      'GRUPO DE PRODUTOS': 'CLASSIC',
-      'TIPO DE FABRICAÇÃO': 'INTERNA',
+      'GRUPO DE PRODUTOS': 'CADEIRA',
+      'LINHA': '1 - CLASSIC',
+      'TIPO DE FABRICAÇÃO': 'PROD PROPRIA',
       'QUANTIDADE': 120,
-      'PEDIDO CLIENTE/REP': 'RESTAURANTE ALVORADA / REP SUL',
-      'PEDIDO': '88410',
+      'PEDIDO CLIENTE/REPRE': '304.000786',
+      'PEDIDO': '2026/0176',
       'DATA ENTREGA': '2027-03-16',
       'COD CLIENTE': 'CLI-4012',
       'LOTE': '27/0001',
@@ -330,16 +982,21 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 174,
       'ESPECIAIS': 'NAO',
       'NOME ESTADO': 'SP',
+      'ETAPA A': 'caixa marcenaria',
+      'ETAPA B': 'pinturA',
+      'ETAPA C': 'tapeçaria',
+      'ETAPA D': 'EXPEDIÇÃO',
     },
     {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'SOFA MODULAR',
-      'GRUPO DE PRODUTOS': 'ZEALL',
-      'TIPO DE FABRICAÇÃO': 'MISTA',
+      'GRUPO DE PRODUTOS': 'SOFA',
+      'LINHA': '6 - ZEALL',
+      'TIPO DE FABRICAÇÃO': 'TERC PARCIAL',
       'QUANTIDADE': 24,
-      'PEDIDO CLIENTE/REP': 'HOTEL HORIZONTE / REP NORTE',
-      'PEDIDO': '88415',
+      'PEDIDO CLIENTE/REPRE': '171.000.411',
+      'PEDIDO': '2026/0182',
       'DATA ENTREGA': '2027-03-24',
       'COD CLIENTE': 'CLI-5120',
       'LOTE': '27/0001',
@@ -355,16 +1012,21 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 115.2,
       'ESPECIAIS': 'PRODUTO ESPECIAL',
       'NOME ESTADO': 'AM',
+      'ETAPA A': 'marcenaria + base montagem',
+      'ETAPA B': 'tapeçaria',
+      'ETAPA C': 'montagem final',
+      'ETAPA D': 'EXPEDIÇÃO',
     },
     {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'BANQUETA',
-      'GRUPO DE PRODUTOS': 'TRENDS',
-      'TIPO DE FABRICAÇÃO': 'INTERNA',
+      'GRUPO DE PRODUTOS': 'BANQUETA',
+      'LINHA': '2 - TRENDS',
+      'TIPO DE FABRICAÇÃO': 'PROD PROPRIA',
       'QUANTIDADE': 180,
-      'PEDIDO CLIENTE/REP': 'REDE BISTRO / REP PR',
-      'PEDIDO': '88432',
+      'PEDIDO CLIENTE/REPRE': '208.001240',
+      'PEDIDO': '2026/0195',
       'DATA ENTREGA': '2027-03-23',
       'COD CLIENTE': 'CLI-1190',
       'LOTE': '27/0011',
@@ -380,16 +1042,21 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 225,
       'ESPECIAIS': 'NAO',
       'NOME ESTADO': 'PR',
+      'ETAPA A': 'marcenaria',
+      'ETAPA B': 'montagem',
+      'ETAPA C': 'pintura',
+      'ETAPA D': 'EXPEDIÇÃO',
     },
     {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'POLTRONA',
-      'GRUPO DE PRODUTOS': 'ENJOY',
-      'TIPO DE FABRICAÇÃO': 'TERCEIRIZADA',
+      'GRUPO DE PRODUTOS': 'POLTRONA',
+      'LINHA': 'ENJOY',
+      'TIPO DE FABRICAÇÃO': 'TERC TOTAL',
       'QUANTIDADE': 45,
-      'PEDIDO CLIENTE/REP': 'LOUNGE BAHIA / REP NE',
-      'PEDIDO': '88450',
+      'PEDIDO CLIENTE/REPRE': '412.000519',
+      'PEDIDO': '2026/0201',
       'DATA ENTREGA': '2027-03-31',
       'COD CLIENTE': 'CLI-7741',
       'LOTE': '27/0011',
@@ -405,24 +1072,31 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 162,
       'ESPECIAIS': 'PRODUTO ESPECIAL',
       'NOME ESTADO': 'PA',
+      'ETAPA A': 'almoxarifado',
+      'ETAPA B': 'tapeçaria',
+      'ETAPA C': 'EXPEDIÇÃO',
+      'ETAPA D': '',
     },
     {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'MESA',
-      'GRUPO DE PRODUTOS': "L'AVENIR",
-      'TIPO DE FABRICAÇÃO': 'INTERNA',
+      'GRUPO DE PRODUTOS': 'MESA',
+      'LINHA': "4 - L'AVENIR",
+      'TIPO DE FABRICAÇÃO': 'PROD PROPRIA',
       'QUANTIDADE': 95,
-      'PEDIDO CLIENTE/REP': 'CAFE CENTRAL / REP MG',
-      'PEDIDO': '88510',
+      'PEDIDO CLIENTE/REPRE': '119.000833',
+      'PEDIDO': '2026/0214',
       'DATA ENTREGA': '2027-03-30',
       'COD CLIENTE': 'CLI-3309',
       'LOTE': '27/0021',
       'PRODUTO': 'LA-610',
-      'DESCRIÇÃO': "Mesa L'Avenir Tampo Laminado 80x80",
+      'DESCRIÇÃO': "Mesa L'Avenir Tampo Laminado AP 80x80",
       'OBSERVAÇÕES': 'ENTREGA TURBO - Inauguração loja',
       'DESCRIÇÃO PINTURA': 'Imbuia Mel',
       'OPCIONAIS': 'Base niveladora',
+      'OPCIONAL DESCRIÇÃO':
+        '((LAMINADO AP GENERICO / STD / TX / 3080X1250MM) 0002.005.0356 - LAMINADO AP / PERTECH / PP 2151 / LIGTH WOOD / STD / TX)',
       'VALOR TOTAL ITEM': 64600,
       'ISN Item Lote': 'ISN270021001',
       'ISN Item Pedido': 'PED8851001',
@@ -430,16 +1104,21 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 199.5,
       'ESPECIAIS': 'NAO',
       'NOME ESTADO': 'MG',
+      'ETAPA A': 'tampo + base montagem',
+      'ETAPA B': 'pintura',
+      'ETAPA C': 'EXPEDIÇÃO',
+      'ETAPA D': '',
     },
     {
       'EXERCÍCIO': '2027',
       'TIPO DE LOTE': 'REGULAR',
       'TIPO DE PRODUTO': 'CADEIRA',
-      'GRUPO DE PRODUTOS': 'URBAN',
-      'TIPO DE FABRICAÇÃO': 'MISTA',
+      'GRUPO DE PRODUTOS': 'CADEIRA',
+      'LINHA': '48 - URBAN',
+      'TIPO DE FABRICAÇÃO': 'TERC PARCIAL',
       'QUANTIDADE': 60,
-      'PEDIDO CLIENTE/REP': 'ESPACO WORK / REP SP',
-      'PEDIDO': '88590',
+      'PEDIDO CLIENTE/REPRE': '505.000204',
+      'PEDIDO': '2026/0229',
       'DATA ENTREGA': '2027-04-06',
       'COD CLIENTE': 'CLI-9082',
       'LOTE': '27/0031',
@@ -455,6 +1134,10 @@ export function downloadSampleScheduleWorkbook(): void {
       'UP TOTAL': 108,
       'ESPECIAIS': 'NAO',
       'NOME ESTADO': '',
+      'ETAPA A': 'montagem',
+      'ETAPA B': 'pintura',
+      'ETAPA C': 'EXPEDIÇÃO',
+      'ETAPA D': '',
     },
   ];
 
@@ -465,28 +1148,48 @@ export function downloadSampleScheduleWorkbook(): void {
 }
 
 export function exportItemsToExcel(items: BatchItem[], filename: string): void {
-  const rows = items.map((item) => ({
-    'ISN Item Lote': item.isnItemLote,
-    'ISN Item Pedido': item.isnItemPedido,
-    'EXERCÍCIO': item.exercicio,
-    'LOTE': item.lote,
-    'LINHA': item.productLine === 'LINHA_2' ? 'ZEALL - ENJOY' : "CLASSIC/TRENDS/L'AVENIR/URBAN",
-    'GRUPO DE PRODUTOS': item.grupoProdutos,
-    'TIPO DE FABRICAÇÃO': item.tipoFabricacao,
-    'PEDIDO': item.pedido,
-    'PEDIDO CLIENTE/REP': item.pedidoClienteRep,
-    'DATA ENTREGA': item.dataEntrega,
-    'PRODUTO': item.produto,
-    'DESCRIÇÃO': item.descricao,
-    'QUANTIDADE': item.quantidade,
-    'UP TOTAL': item.upTotal,
-    'VALOR TOTAL ITEM': item.valorTotalItem,
-    'UF': item.uf || 'SEM UF',
-    'Nº PES': item.pesCode,
-    'STATUS ESPECIAL': item.specialStatus,
-    'STATUS EMBARQUE': item.shippingStatus,
-    'OBSERVAÇÕES': item.observacoes,
-  }));
+  const rows = items.map((item) => {
+    const mv = getItemMovementStatus(item);
+    const movTags: string[] = [];
+    if (mv.isCancelled) movTags.push('CANCELADO');
+    if (mv.isAnticipated) movTags.push('ANTECIPADO');
+    if (mv.isSubstitution) {
+      movTags.push(mv.replacesOrder ? `SUBSTITUIÇÃO (ex-pedido ${mv.replacesOrder})` : 'SUBSTITUIÇÃO');
+    }
+    return {
+      'ISN Item Lote': item.isnItemLote,
+      'ISN Item Pedido': item.isnItemPedido,
+      'EXERCÍCIO': item.exercicio,
+      'LOTE': item.lote,
+      'LINHA':
+        item.linha ||
+        (item.productLine === 'LINHA_2' ? 'ZEALL - ENJOY' : "CLASSIC/TRENDS/L'AVENIR/URBAN"),
+      'GRUPO DE PRODUTOS': item.grupoProdutos,
+      'TIPO DE FABRICAÇÃO': item.tipoFabricacao,
+      'PEDIDO CLIENTE/REPRE': item.pedidoClienteRep || item.pedido,
+      'PEDIDO (INTERNO)': item.pedido,
+      'DATA ENTREGA': item.dataEntrega,
+      'PRODUTO': item.produto,
+      'DESCRIÇÃO': item.descricao,
+      'DESCRIÇÃO PINTURA': item.descricaoPintura,
+      'OPCIONAIS': item.opcionais,
+      'LAMINADO AP': item.laminadoAp || '',
+      'QUANTIDADE': item.quantidade,
+      'UP TOTAL': item.upTotal,
+      'VALOR TOTAL ITEM': item.valorTotalItem,
+      'UF': item.uf || 'SEM UF',
+      'ETAPA A': item.etapaA || '',
+      'ETAPA B': item.etapaB || '',
+      'ETAPA C': item.etapaC || '',
+      'ETAPA D': item.etapaD || '',
+      'ETAPA E': item.etapaE || '',
+      'Nº PES': item.pesCode,
+      'STATUS MOVIMENTAÇÃO': movTags.join(' · ') || 'ATIVO',
+      'STATUS ESPECIAL': item.specialStatus,
+      'STATUS EMBARQUE': item.shippingStatus,
+      'OBSERVAÇÕES': item.observacoes,
+    };
+  });
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Exportacao PCP');
