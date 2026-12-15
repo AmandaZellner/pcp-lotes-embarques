@@ -14,7 +14,7 @@ import type {
   StageStatus,
   TeamVacationRecord,
 } from '../types/pcp';
-import { CALENDAR_SCOPE_LABELS, PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
+import { getCalendarScopeLabel, PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
 
 // ---------------------------------------------------------------------------
 // Timezone-safe ISO Date Utilities (local noon anchor prevents DST/UTC drift)
@@ -208,7 +208,7 @@ export function buildCalendarWeightMap(
       const label =
         vac.kind === 'coletiva'
           ? `Férias Coletivas — ${vac.employeeName}`
-          : `Férias do Setor ${CALENDAR_SCOPE_LABELS[vac.sector] ?? vac.sector}`;
+          : `Férias do Setor ${getCalendarScopeLabel(vac.sector)}`;
       while (cursor && cursor <= vac.endDate && guard < 120) {
         map.set(cursor, {
           weight: 0,
@@ -403,7 +403,7 @@ export function getActiveVacationsInRange(
 
   const individualBySector = Array.from(sectorBuckets.entries())
     .map(([sec, employees]) => {
-      const sectorLabel = CALENDAR_SCOPE_LABELS[sec] ?? sec;
+      const sectorLabel = getCalendarScopeLabel(sec);
       const count = employees.length;
       const summaryText =
         count === 1

@@ -31,10 +31,10 @@ import type {
   TeamVacationRecord,
 } from '../../types/pcp';
 import {
-  CALENDAR_SCOPE_LABELS,
-  CALENDAR_SCOPE_OPTIONS,
-  INDIVIDUAL_VACATION_SECTORS,
+  getCalendarScopeLabel,
+  isStandardCalendarScope,
 } from '../../types/pcp';
+import { CalendarSectorSelect } from '../CalendarSectorSelect';
 import type { CalendarExceptionInput, TeamVacationInput } from '../../hooks/usePcpData';
 import {
   buildCalendarWeightMap,
@@ -140,6 +140,19 @@ export function FactoryCalendarModule({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [teamVacations]);
+
+  const savedCustomSectors = useMemo(() => {
+    const set = new Set<string>();
+    for (const ex of calendarExceptions) {
+      const sc = String(ex.scope || '').trim();
+      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
+    }
+    for (const v of teamVacations) {
+      const sc = String(v.sector || '').trim();
+      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [calendarExceptions, teamVacations]);
 
   const weightMap = useMemo(
     () => buildCalendarWeightMap(calendarExceptions, { teamVacations }),
@@ -337,10 +350,11 @@ export function FactoryCalendarModule({
 
   const handleSaveException = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.title.trim() || !form.date) return;
+    const cleanScope = String(form.scope || '').trim();
+    if (!form.title.trim() || !form.date || !cleanScope) return;
     setSaving(true);
     try {
-      await onSaveException(form);
+      await onSaveException({ ...form, scope: cleanScope as CalendarScope });
       setModalOpen(false);
     } finally {
       setSaving(false);
@@ -371,24 +385,27 @@ export function FactoryCalendarModule({
     e.preventDefault();
     if (!vacForm.startDate || !vacForm.endDate || vacForm.endDate < vacForm.startDate) return;
 
+    const cleanSector = String(vacForm.sector || '').trim();
+    if (!cleanSector) return;
+
     const effectiveKind =
       vacLaunchMode === 'employee'
         ? 'individual'
-        : vacForm.sector === 'fabrica_geral'
+        : cleanSector === 'fabrica_geral'
           ? 'coletiva'
           : 'setor';
 
     const effectiveSector: CalendarScope =
-      vacLaunchMode === 'employee' && vacForm.sector === 'fabrica_geral'
+      vacLaunchMode === 'employee' && cleanSector === 'fabrica_geral'
         ? 'tampos'
-        : vacForm.sector;
+        : (cleanSector as CalendarScope);
 
     const effectiveName =
       vacForm.employeeName.trim() ||
       (effectiveKind === 'coletiva'
         ? 'Férias Coletivas — Fábrica Geral'
         : effectiveKind === 'setor'
-          ? `Férias do Setor — ${CALENDAR_SCOPE_LABELS[effectiveSector]}`
+          ? `Férias do Setor — ${getCalendarScopeLabel(effectiveSector)}`
           : '');
 
     if (!effectiveName) return;
@@ -448,7 +465,7 @@ export function FactoryCalendarModule({
                     </span>{' '}
                     ({monthIndicator.vacSummary.overlapping
                       .slice(0, 2)
-                      .map((v) => `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]})`)
+                      .map((v) => `${v.employeeName} (${getCalendarScopeLabel(v.sector)})`)
                       .join(', ')}
                     {monthIndicator.vacSummary.overlapping.length > 2
                       ? ` +${monthIndicator.vacSummary.overlapping.length - 2}`
@@ -796,7 +813,7 @@ export function FactoryCalendarModule({
                       {EXCEPTION_TYPE_LABELS[ex.type] ?? ex.type}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
-                      {CALENDAR_SCOPE_LABELS[ex.scope || 'fabrica_geral']}
+                      {getCalendarScopeLabel(ex.scope)}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
                       <span
@@ -905,7 +922,7 @@ export function FactoryCalendarModule({
                           : 'Individual'}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
-                      {CALENDAR_SCOPE_LABELS[vac.sector]}
+                      {getCalendarScopeLabel(vac.sector)}
                     </td>
                     <td className="py-2.5 px-3 text-slate-800">
                       <div className="font-medium">{vac.employeeName}</div>
@@ -957,51 +974,44 @@ export function FactoryCalendarModule({
             </div>
 
             <form onSubmit={handleSaveException} className="p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Tipo de Exceção *
-                  </label>
-                  <select
-                    value={form.type}
-                    onChange={(e) => {
-                      const nextType = e.target.value as CalendarExceptionType;
-                      const defaultWeight =
-                        nextType === 'meio_turno'
-                          ? 0.5
-                          : nextType === 'troca_feriado'
-                            ? 1
-                            : 0;
-                      setForm({ ...form, type: nextType, workdayWeight: defaultWeight });
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                  >
-                    {(Object.keys(EXCEPTION_TYPE_LABELS) as CalendarExceptionType[]).map((t) => (
-                      <option key={t} value={t}>
-                        {EXCEPTION_TYPE_LABELS[t]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tipo de Exceção *
+                </label>
+                <select
+                  value={form.type}
+                  onChange={(e) => {
+                    const nextType = e.target.value as CalendarExceptionType;
+                    const defaultWeight =
+                      nextType === 'meio_turno'
+                        ? 0.5
+                        : nextType === 'troca_feriado'
+                          ? 1
+                          : 0;
+                    setForm({ ...form, type: nextType, workdayWeight: defaultWeight });
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                >
+                  {(Object.keys(EXCEPTION_TYPE_LABELS) as CalendarExceptionType[]).map((t) => (
+                    <option key={t} value={t}>
+                      {EXCEPTION_TYPE_LABELS[t]}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Abrangência
-                  </label>
-                  <select
-                    value={form.scope || 'fabrica_geral'}
-                    onChange={(e) =>
-                      setForm({ ...form, scope: e.target.value as CalendarScope })
-                    }
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                  >
-                    {CALENDAR_SCOPE_OPTIONS.map((sc) => (
-                      <option key={sc} value={sc}>
-                        {CALENDAR_SCOPE_LABELS[sc]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Abrangência *
+                </label>
+                <CalendarSectorSelect
+                  value={form.scope ?? 'fabrica_geral'}
+                  onChange={(nextScope) => setForm({ ...form, scope: nextScope })}
+                  includeFactoryWide
+                  savedCustomSectors={savedCustomSectors}
+                  size="sm"
+                  ariaLabel="Abrangência da exceção de calendário"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1252,23 +1262,20 @@ export function FactoryCalendarModule({
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Setor do Funcionário *
                     </label>
-                    <select
+                    <CalendarSectorSelect
                       value={vacForm.sector === 'fabrica_geral' ? 'tampos' : vacForm.sector}
-                      onChange={(e) =>
+                      onChange={(nextSector) =>
                         setVacForm({
                           ...vacForm,
                           kind: 'individual',
-                          sector: e.target.value as CalendarScope,
+                          sector: nextSector,
                         })
                       }
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    >
-                      {INDIVIDUAL_VACATION_SECTORS.map((sc) => (
-                        <option key={sc} value={sc}>
-                          {CALENDAR_SCOPE_LABELS[sc]}
-                        </option>
-                      ))}
-                    </select>
+                      includeFactoryWide={false}
+                      savedCustomSectors={savedCustomSectors}
+                      size="sm"
+                      ariaLabel="Setor do funcionário"
+                    />
                   </div>
                 </>
               ) : (
@@ -1277,24 +1284,20 @@ export function FactoryCalendarModule({
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Abrangência (Fábrica Geral ou Setor) *
                     </label>
-                    <select
+                    <CalendarSectorSelect
                       value={vacForm.sector}
-                      onChange={(e) => {
-                        const nextSector = e.target.value as CalendarScope;
+                      onChange={(nextSector) =>
                         setVacForm({
                           ...vacForm,
                           sector: nextSector,
                           kind: nextSector === 'fabrica_geral' ? 'coletiva' : 'setor',
-                        });
-                      }}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    >
-                      {CALENDAR_SCOPE_OPTIONS.map((sc) => (
-                        <option key={sc} value={sc}>
-                          {CALENDAR_SCOPE_LABELS[sc]}
-                        </option>
-                      ))}
-                    </select>
+                        })
+                      }
+                      includeFactoryWide
+                      savedCustomSectors={savedCustomSectors}
+                      size="sm"
+                      ariaLabel="Abrangência das férias"
+                    />
                   </div>
 
                   <div>
@@ -1309,7 +1312,9 @@ export function FactoryCalendarModule({
                       placeholder={
                         vacForm.sector === 'fabrica_geral'
                           ? 'Ex: Férias Coletivas Dez/Jan'
-                          : `Ex: Férias Setor ${CALENDAR_SCOPE_LABELS[vacForm.sector]}`
+                          : vacForm.sector.trim()
+                            ? `Ex: Férias Setor ${getCalendarScopeLabel(vacForm.sector)}`
+                            : 'Ex: Férias do Setor'
                       }
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                     />

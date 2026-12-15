@@ -17,10 +17,10 @@ import type {
   TeamVacationRecord,
 } from '../types/pcp';
 import {
-  CALENDAR_SCOPE_LABELS,
-  CALENDAR_SCOPE_OPTIONS,
-  INDIVIDUAL_VACATION_SECTORS,
+  getCalendarScopeLabel,
+  isStandardCalendarScope,
 } from '../types/pcp';
+import { CalendarSectorSelect } from './CalendarSectorSelect';
 import type { CalendarExceptionInput, TeamVacationInput } from '../hooks/usePcpData';
 import {
   buildCalendarWeightMap,
@@ -107,6 +107,20 @@ export function CalendarVacationModal({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [teamVacations]);
 
+  // Previously saved custom sectors across holidays & vacations for 1-click reuse
+  const savedCustomSectors = useMemo(() => {
+    const set = new Set<string>();
+    for (const ex of calendarExceptions) {
+      const sc = String(ex.scope || '').trim();
+      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
+    }
+    for (const v of teamVacations) {
+      const sc = String(v.sector || '').trim();
+      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [calendarExceptions, teamVacations]);
+
   const monthSummary = useMemo(() => {
     const [yStr, mStr] = today.split('-');
     const y = Number(yStr) || 2026;
@@ -160,6 +174,11 @@ export function CalendarVacationModal({
       setErrorMsg('Informe a data e a descrição do feriado ou ponte.');
       return;
     }
+    const cleanScope = String(exForm.scope || '').trim();
+    if (!cleanScope) {
+      setErrorMsg('Informe o nome do setor personalizado para a abrangência.');
+      return;
+    }
     if (
       (exForm.type === 'ferias_coletivas' || exForm.type === 'feriado' || exForm.type === 'ponte') &&
       exForm.endDate &&
@@ -170,7 +189,7 @@ export function CalendarVacationModal({
     }
     setSaving(true);
     try {
-      await onSaveException(exForm);
+      await onSaveException({ ...exForm, scope: cleanScope as CalendarScope });
       setExForm({ ...EMPTY_EXCEPTION, date: today });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao salvar exceção de calendário.');
@@ -193,24 +212,30 @@ export function CalendarVacationModal({
       return;
     }
 
+    const cleanSector = String(vacForm.sector || '').trim();
+    if (!cleanSector) {
+      setErrorMsg('Informe o nome do setor personalizado.');
+      return;
+    }
+
     const effectiveKind =
       vacLaunchMode === 'employee'
         ? 'individual'
-        : vacForm.sector === 'fabrica_geral'
+        : cleanSector === 'fabrica_geral'
           ? 'coletiva'
           : 'setor';
 
     const effectiveSector: CalendarScope =
-      vacLaunchMode === 'employee' && vacForm.sector === 'fabrica_geral'
+      vacLaunchMode === 'employee' && cleanSector === 'fabrica_geral'
         ? 'tampos'
-        : vacForm.sector;
+        : (cleanSector as CalendarScope);
 
     const effectiveName =
       vacForm.employeeName.trim() ||
       (effectiveKind === 'coletiva'
         ? 'Férias Coletivas — Fábrica Geral'
         : effectiveKind === 'setor'
-          ? `Férias do Setor — ${CALENDAR_SCOPE_LABELS[effectiveSector]}`
+          ? `Férias do Setor — ${getCalendarScopeLabel(effectiveSector)}`
           : '');
 
     if (!effectiveName) {
@@ -382,39 +407,33 @@ export function CalendarVacationModal({
                       </select>
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
                         Abrangência *
                       </label>
-                      <select
-                        value={exForm.scope || 'fabrica_geral'}
-                        onChange={(e) =>
-                          setExForm({ ...exForm, scope: e.target.value as CalendarScope })
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                      >
-                        {CALENDAR_SCOPE_OPTIONS.map((sc) => (
-                          <option key={sc} value={sc}>
-                            {CALENDAR_SCOPE_LABELS[sc]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Descrição do Feriado / Ponte *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={120}
-                        value={exForm.title}
-                        onChange={(e) => setExForm({ ...exForm, title: e.target.value })}
-                        placeholder="Ex: Corpus Christi / Ponte emenda"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      <CalendarSectorSelect
+                        value={exForm.scope ?? 'fabrica_geral'}
+                        onChange={(nextScope) => setExForm({ ...exForm, scope: nextScope })}
+                        includeFactoryWide
+                        savedCustomSectors={savedCustomSectors}
+                        ariaLabel="Abrangência do feriado ou ponte"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Descrição do Feriado / Ponte *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={exForm.title}
+                      onChange={(e) => setExForm({ ...exForm, title: e.target.value })}
+                      placeholder="Ex: Corpus Christi / Ponte emenda"
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -530,7 +549,7 @@ export function CalendarVacationModal({
                             {EXCEPTION_TYPE_LABELS[ex.type] ?? ex.type}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap text-slate-600">
-                            {CALENDAR_SCOPE_LABELS[ex.scope || 'fabrica_geral'] ?? ex.scope}
+                            {getCalendarScopeLabel(ex.scope)}
                           </td>
                           <td className="py-2 px-3 text-slate-800">
                             <div className="font-medium">{ex.title}</div>
@@ -696,25 +715,21 @@ export function CalendarVacationModal({
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
                             Setor do Funcionário *
                           </label>
-                          <select
+                          <CalendarSectorSelect
                             value={
                               vacForm.sector === 'fabrica_geral' ? 'tampos' : vacForm.sector
                             }
-                            onChange={(e) =>
+                            onChange={(nextSector) =>
                               setVacForm({
                                 ...vacForm,
                                 kind: 'individual',
-                                sector: e.target.value as CalendarScope,
+                                sector: nextSector,
                               })
                             }
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                          >
-                            {INDIVIDUAL_VACATION_SECTORS.map((sc) => (
-                              <option key={sc} value={sc}>
-                                {CALENDAR_SCOPE_LABELS[sc]}
-                              </option>
-                            ))}
-                          </select>
+                            includeFactoryWide={false}
+                            savedCustomSectors={savedCustomSectors}
+                            ariaLabel="Setor do funcionário"
+                          />
                         </div>
                       </>
                     ) : (
@@ -723,24 +738,19 @@ export function CalendarVacationModal({
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
                             Abrangência (Fábrica Geral ou Setor) *
                           </label>
-                          <select
+                          <CalendarSectorSelect
                             value={vacForm.sector}
-                            onChange={(e) => {
-                              const nextSector = e.target.value as CalendarScope;
+                            onChange={(nextSector) =>
                               setVacForm({
                                 ...vacForm,
                                 sector: nextSector,
                                 kind: nextSector === 'fabrica_geral' ? 'coletiva' : 'setor',
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                          >
-                            {CALENDAR_SCOPE_OPTIONS.map((sc) => (
-                              <option key={sc} value={sc}>
-                                {CALENDAR_SCOPE_LABELS[sc]}
-                              </option>
-                            ))}
-                          </select>
+                              })
+                            }
+                            includeFactoryWide
+                            savedCustomSectors={savedCustomSectors}
+                            ariaLabel="Abrangência das férias coletivas ou por setor"
+                          />
                         </div>
 
                         <div>
@@ -757,7 +767,9 @@ export function CalendarVacationModal({
                             placeholder={
                               vacForm.sector === 'fabrica_geral'
                                 ? 'Ex: Férias Coletivas Dez/Jan'
-                                : `Ex: Férias Setor ${CALENDAR_SCOPE_LABELS[vacForm.sector]}`
+                                : vacForm.sector.trim()
+                                  ? `Ex: Férias Setor ${getCalendarScopeLabel(vacForm.sector)}`
+                                  : 'Ex: Férias do Setor'
                             }
                             className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                           />
@@ -854,7 +866,7 @@ export function CalendarVacationModal({
                                 : 'Coletiva (Setor)'}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap text-slate-600">
-                            {CALENDAR_SCOPE_LABELS[vac.sector] ?? vac.sector}
+                            {getCalendarScopeLabel(vac.sector)}
                           </td>
                           <td className="py-2 px-3 text-slate-800">
                             <div className="font-medium">{vac.employeeName}</div>

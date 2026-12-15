@@ -31,8 +31,8 @@ import type {
 } from '../../types/pcp';
 import {
   BATCH_STATUS_LABELS,
-  CALENDAR_SCOPE_LABELS,
   DEFAULT_PCP_GOAL_SETTINGS,
+  getCalendarScopeLabel,
   SPECIAL_DEADLINE_CATEGORIES,
 } from '../../types/pcp';
 import type { BatchFormInput, SpecialDeadlineInput } from '../../hooks/usePcpData';
@@ -1073,7 +1073,7 @@ export function BatchScheduleModule({
                 title={currentMonthVacationAlert.summary.overlapping
                   .map(
                     (v) =>
-                      `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                      `${v.employeeName} (${getCalendarScopeLabel(v.sector)} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
                   )
                   .join(' | ')}
               >
@@ -1086,7 +1086,7 @@ export function BatchScheduleModule({
                 title={currentMonthVacationAlert.summary.overlapping
                   .map(
                     (v) =>
-                      `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                      `${v.employeeName} (${getCalendarScopeLabel(v.sector)} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
                   )
                   .join(' | ')}
               >

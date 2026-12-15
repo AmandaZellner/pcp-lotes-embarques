@@ -1171,7 +1171,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         type: input.type,
         workdayWeight: weight,
         title: truncateStr(input.title, 120),
-        scope: (input.scope || 'fabrica_geral') as CalendarScope,
+        scope: (truncateStr(input.scope || 'fabrica_geral', 64) || 'fabrica_geral') as CalendarScope,
         swappedWithDate: input.type === 'troca_feriado' ? input.swappedWithDate : '',
         notes: truncateStr(input.notes, 300),
         updatedBy: uid,
@@ -1230,7 +1230,10 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       const baseFields = {
         kind: input.kind,
         employeeName: truncateStr(input.employeeName, 120),
-        sector: (input.kind === 'coletiva' ? input.sector || 'fabrica_geral' : input.sector || 'tampos') as CalendarScope,
+        sector: (truncateStr(
+          input.sector || (input.kind === 'coletiva' ? 'fabrica_geral' : 'tampos'),
+          64,
+        ) || (input.kind === 'coletiva' ? 'fabrica_geral' : 'tampos')) as CalendarScope,
         startDate,
         endDate,
         notes: truncateStr(input.notes, 300),

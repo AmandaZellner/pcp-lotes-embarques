@@ -200,8 +200,9 @@
         },
         "scope": {
           "type": "string",
-          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "preparacao", "usinagem", "expedicao", "almoxarifado"],
-          "description": "Whether the exception applies to the whole factory or a specific sector"
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Whether the exception applies to the whole factory ('fabrica_geral'), a standard Franco Bachot sector key, or a custom sector name entered by PCP"
         },
         "swappedWithDate": {
           "type": "string",
@@ -608,8 +609,9 @@
         },
         "sector": {
           "type": "string",
-          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "preparacao", "usinagem", "expedicao", "almoxarifado"],
-          "description": "Sector or factory-wide scope"
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Factory-wide ('fabrica_geral'), standard Franco Bachot sector key, or custom sector name entered by PCP"
         },
         "startDate": {
           "type": "string",

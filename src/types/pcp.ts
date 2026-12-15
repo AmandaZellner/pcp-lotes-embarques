@@ -25,11 +25,22 @@ export type CalendarExceptionType =
   | 'troca_feriado'
   | 'meio_turno';
 
-export type CalendarScope =
+export type StandardCalendarScope =
   | 'fabrica_geral'
   | ProductionSector
+  | 'retoque_acabamento'
   | 'preparacao'
-  | 'usinagem';
+  | 'usinagem'
+  | 'serraria_corte'
+  | 'lixacao'
+  | 'embalagem'
+  | 'manutencao'
+  | 'ferramentaria'
+  | 'qualidade'
+  | 'pcp_engenharia'
+  | 'administrativo';
+
+export type CalendarScope = StandardCalendarScope | (string & {});
 
 export type TeamVacationKind = 'coletiva' | 'setor' | 'individual';
 
@@ -242,43 +253,70 @@ export interface TeamVacationRecord {
   updatedAt?: Timestamp;
 }
 
-export const CALENDAR_SCOPE_LABELS: Record<CalendarScope, string> = {
+export const CUSTOM_SECTOR_SENTINEL = '__custom_sector__';
+export const CUSTOM_SECTOR_OPTION_LABEL = '+ Outro setor (digitar)...';
+
+export const CALENDAR_SCOPE_LABELS: Record<StandardCalendarScope, string> = {
   fabrica_geral: 'Fábrica Geral',
   marcenaria: 'Marcenaria',
   tampos: 'Tampos',
   montagem: 'Montagem',
   pintura: 'Pintura / Lustração',
+  retoque_acabamento: 'Retoque / Acabamento',
   tapecaria: 'Tapeçaria',
   preparacao: 'Preparação',
   usinagem: 'Usinagem',
+  serraria_corte: 'Serraria / Corte',
+  lixacao: 'Lixação',
+  embalagem: 'Embalagem',
   expedicao: 'Expedição',
   almoxarifado: 'Almoxarifado',
+  manutencao: 'Manutenção',
+  ferramentaria: 'Ferramentaria',
+  qualidade: 'Qualidade',
+  pcp_engenharia: 'PCP / Engenharia',
+  administrativo: 'Administrativo',
 };
 
-export const CALENDAR_SCOPE_OPTIONS: CalendarScope[] = [
-  'fabrica_geral',
+export const INDIVIDUAL_VACATION_SECTORS: Exclude<StandardCalendarScope, 'fabrica_geral'>[] = [
   'marcenaria',
   'tampos',
   'montagem',
   'pintura',
+  'retoque_acabamento',
   'tapecaria',
   'preparacao',
   'usinagem',
+  'serraria_corte',
+  'lixacao',
+  'embalagem',
   'expedicao',
   'almoxarifado',
+  'manutencao',
+  'ferramentaria',
+  'qualidade',
+  'pcp_engenharia',
+  'administrativo',
 ];
 
-export const INDIVIDUAL_VACATION_SECTORS: Exclude<CalendarScope, 'fabrica_geral'>[] = [
-  'marcenaria',
-  'tampos',
-  'montagem',
-  'pintura',
-  'tapecaria',
-  'preparacao',
-  'usinagem',
-  'expedicao',
-  'almoxarifado',
+export const CALENDAR_SCOPE_OPTIONS: StandardCalendarScope[] = [
+  'fabrica_geral',
+  ...INDIVIDUAL_VACATION_SECTORS,
 ];
+
+export function isStandardCalendarScope(value?: string | null): value is StandardCalendarScope {
+  if (!value) return false;
+  return Object.prototype.hasOwnProperty.call(CALENDAR_SCOPE_LABELS, value);
+}
+
+export function getCalendarScopeLabel(scope?: string | null): string {
+  const trimmed = String(scope || '').trim();
+  if (!trimmed) return CALENDAR_SCOPE_LABELS.fabrica_geral;
+  if (isStandardCalendarScope(trimmed)) {
+    return CALENDAR_SCOPE_LABELS[trimmed];
+  }
+  return trimmed;
+}
 
 export interface BatchItem {
   id: string; // sanitized ISN Item Lote

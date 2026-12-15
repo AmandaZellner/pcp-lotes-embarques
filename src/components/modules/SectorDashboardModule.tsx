@@ -31,7 +31,7 @@ import type {
 } from '../../types/pcp';
 import {
   ALL_ROUTING_SECTORS,
-  CALENDAR_SCOPE_LABELS,
+  getCalendarScopeLabel,
   isSectorOpCompleted,
   PRODUCTION_SECTOR_LABELS,
 } from '../../types/pcp';
@@ -1096,7 +1096,7 @@ export function SectorDashboardModule({
                   title={periodVacations.overlapping
                     .map(
                       (v) =>
-                        `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                        `${v.employeeName} (${getCalendarScopeLabel(v.sector)} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
                     )
                     .join(' | ')}
                 >
@@ -1115,7 +1115,7 @@ export function SectorDashboardModule({
                     title={periodVacations.overlapping
                       .map(
                         (v) =>
-                          `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                          `${v.employeeName} (${getCalendarScopeLabel(v.sector)} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
                       )
                       .join(' | ')}
                   >
