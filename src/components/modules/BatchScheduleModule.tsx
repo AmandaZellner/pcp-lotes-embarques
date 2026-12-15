@@ -25,6 +25,7 @@ import type {
   FactoryCalendarException,
   PcpGoalSettings,
   ProductionBatch,
+  TeamVacationRecord,
 } from '../../types/pcp';
 import {
   BATCH_STATUS_LABELS,
@@ -61,6 +62,7 @@ interface Props {
   batchItems: BatchItem[];
   specialDeadlines: BatchSpecialDeadline[];
   calendarExceptions: FactoryCalendarException[];
+  teamVacations?: TeamVacationRecord[];
   goalSettings?: PcpGoalSettings;
   canManage: boolean;
   canEditRealized: boolean;
@@ -243,6 +245,7 @@ export function BatchScheduleModule({
   batchItems,
   specialDeadlines,
   calendarExceptions,
+  teamVacations,
   goalSettings = DEFAULT_PCP_GOAL_SETTINGS,
   canManage,
   canEditRealized,
@@ -310,8 +313,8 @@ export function BatchScheduleModule({
   }, [printBatchId, deleteModalBatchId, modalOpen, drawerBatchId]);
 
   const weightMap = useMemo(
-    () => buildCalendarWeightMap(calendarExceptions),
-    [calendarExceptions],
+    () => buildCalendarWeightMap(calendarExceptions, { teamVacations }),
+    [calendarExceptions, teamVacations],
   );
 
   const batchByCode = useMemo(() => {

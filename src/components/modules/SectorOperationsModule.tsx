@@ -30,6 +30,7 @@ import {
   type SectorOccurrenceReason,
   type SectorOperationState,
   type SectorOperationStatus,
+  type TeamVacationRecord,
 } from '../../types/pcp';
 import {
   addDaysISO,
@@ -104,6 +105,7 @@ interface Props {
   batchItems: BatchItem[];
   specialDeadlines: BatchSpecialDeadline[];
   calendarExceptions: FactoryCalendarException[];
+  teamVacations?: TeamVacationRecord[];
   productRoutings: ProductRouting[];
   canEdit: boolean;
   userName: string;
@@ -293,6 +295,7 @@ export function SectorOperationsModule({
   batchItems,
   specialDeadlines,
   calendarExceptions,
+  teamVacations,
   productRoutings,
   canEdit,
   userName,
@@ -325,8 +328,8 @@ export function SectorOperationsModule({
   const statusOptions = useMemo(() => getSectorStatusOptions(sector), [sector]);
 
   const weightMap = useMemo(
-    () => buildCalendarWeightMap(calendarExceptions),
-    [calendarExceptions],
+    () => buildCalendarWeightMap(calendarExceptions, { sector, teamVacations }),
+    [calendarExceptions, sector, teamVacations],
   );
 
   const batchByCode = useMemo(() => {

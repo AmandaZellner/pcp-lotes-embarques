@@ -29,6 +29,7 @@ import {
   type BatchSpecialDeadline,
   type BatchStatus,
   type CalendarExceptionType,
+  type CalendarScope,
   type FactoryCalendarException,
   type PcpGoalSettings,
   type ProductionBatch,
@@ -46,6 +47,8 @@ import {
   type SpecialDeadlineSource,
   type SpecialStatus,
   type StageStatus,
+  type TeamVacationKind,
+  type TeamVacationRecord,
   type UserProfile,
   type UserRole,
 } from '../types/pcp';
@@ -328,7 +331,18 @@ export interface CalendarExceptionInput {
   type: CalendarExceptionType;
   workdayWeight: number;
   title: string;
+  scope?: CalendarScope;
   swappedWithDate: string;
+  notes: string;
+}
+
+export interface TeamVacationInput {
+  id?: string;
+  kind: TeamVacationKind;
+  employeeName: string;
+  sector: CalendarScope;
+  startDate: string;
+  endDate: string;
   notes: string;
 }
 
@@ -348,6 +362,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const [batches, setBatches] = useState<ProductionBatch[]>([]);
   const [specialDeadlines, setSpecialDeadlines] = useState<BatchSpecialDeadline[]>([]);
   const [calendarExceptions, setCalendarExceptions] = useState<FactoryCalendarException[]>([]);
+  const [teamVacations, setTeamVacations] = useState<TeamVacationRecord[]>([]);
   const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
   const [productRoutings, setProductRoutings] = useState<ProductRouting[]>([]);
   const [goalSettings, setGoalSettings] = useState<PcpGoalSettings>(readCachedGoalSettings);
@@ -360,6 +375,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       setBatches([]);
       setSpecialDeadlines([]);
       setCalendarExceptions([]);
+      setTeamVacations([]);
       setBatchItems([]);
       setProductRoutings([]);
       setUserProfiles([]);
@@ -433,6 +449,23 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         markReady();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'factory_calendar'),
+    );
+
+    const qVacations = query(
+      collection(db, 'team_vacations'),
+      where('tenantId', '==', TENANT_ID),
+    );
+    const unsubVacations = onSnapshot(
+      qVacations,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<TeamVacationRecord, 'id'>) }))
+          .sort((a, b) => a.startDate.localeCompare(b.startDate));
+        setTeamVacations(list);
+      },
+      (err) => {
+        console.warn('[Calendar] Falha ao ouvir team_vacations:', err);
+      },
     );
 
     const qItems = query(
@@ -518,6 +551,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       unsubBatches();
       unsubDeadlines();
       unsubCal();
+      unsubVacations();
       unsubItems();
       unsubRoutings();
       unsubSettings();
@@ -1100,11 +1134,13 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   }, [uid, batches]);
 
   // -------------------------------------------------------------------------
-  // Module 2: Factory Calendar Exceptions CRUD
+  // Module 2: Factory Calendar Exceptions & Team Vacations CRUD (PCP-ONLY)
   // -------------------------------------------------------------------------
   const saveCalendarException = useCallback(
     async (input: CalendarExceptionInput) => {
-      if (!uid) return;
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem cadastrar ou alterar feriados e calendário fabril.');
+      }
       const docId = input.id
         ? sanitizeDocId(input.id)
         : sanitizeDocId(`${input.type}_${input.date}_${Date.now().toString(36)}`);
@@ -1114,7 +1150,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       const weight =
         input.type === 'meio_turno'
           ? 0.5
-          : input.type === 'feriado' || input.type === 'ferias_coletivas'
+          : input.type === 'feriado' || input.type === 'ponte' || input.type === 'ferias_coletivas'
             ? 0
             : input.workdayWeight === 0 || input.workdayWeight === 0.5 || input.workdayWeight === 1
               ? input.workdayWeight
@@ -1126,6 +1162,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         type: input.type,
         workdayWeight: weight,
         title: truncateStr(input.title, 120),
+        scope: (input.scope || 'fabrica_geral') as CalendarScope,
         swappedWithDate: input.type === 'troca_feriado' ? input.swappedWithDate : '',
         notes: truncateStr(input.notes, 300),
         updatedBy: uid,
@@ -1151,16 +1188,82 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         );
       }
     },
-    [uid, calendarExceptions],
+    [uid, realRole, calendarExceptions],
   );
 
-  const deleteCalendarException = useCallback(async (id: string) => {
-    try {
-      await deleteDoc(doc(db, 'factory_calendar', id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `factory_calendar/${id}`);
-    }
-  }, []);
+  const deleteCalendarException = useCallback(
+    async (id: string) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem excluir exceções do calendário fabril.');
+      }
+      try {
+        await deleteDoc(doc(db, 'factory_calendar', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `factory_calendar/${id}`);
+      }
+    },
+    [uid, realRole],
+  );
+
+  const saveTeamVacation = useCallback(
+    async (input: TeamVacationInput) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem cadastrar ou alterar férias da equipe.');
+      }
+      const startDate = input.startDate;
+      const endDate = input.endDate && input.endDate >= startDate ? input.endDate : startDate;
+      const docId = input.id
+        ? sanitizeDocId(input.id)
+        : sanitizeDocId(`vac_${input.kind}_${input.sector}_${startDate}_${Date.now().toString(36)}`);
+      const ref = doc(db, 'team_vacations', docId);
+      const existing = teamVacations.find((v) => v.id === docId);
+
+      const baseFields = {
+        kind: input.kind,
+        employeeName: truncateStr(input.employeeName, 120),
+        sector: (input.kind === 'coletiva' ? input.sector || 'fabrica_geral' : input.sector || 'tampos') as CalendarScope,
+        startDate,
+        endDate,
+        notes: truncateStr(input.notes, 300),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        if (existing) {
+          await updateDoc(ref, baseFields);
+        } else {
+          await setDoc(ref, {
+            ...baseFields,
+            tenantId: TENANT_ID,
+            createdBy: uid,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `team_vacations/${docId}`,
+        );
+      }
+    },
+    [uid, realRole, teamVacations],
+  );
+
+  const deleteTeamVacation = useCallback(
+    async (id: string) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem excluir registros de férias.');
+      }
+      try {
+        await deleteDoc(doc(db, 'team_vacations', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `team_vacations/${id}`);
+      }
+    },
+    [uid, realRole],
+  );
 
   const seedDefaultCalendarExceptions = useCallback(
     async (year: number) => {
@@ -2749,6 +2852,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     batches,
     specialDeadlines,
     calendarExceptions,
+    teamVacations,
     batchItems,
     productRoutings,
     goalSettings,
@@ -2766,6 +2870,8 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     saveCalendarException,
     deleteCalendarException,
     seedDefaultCalendarExceptions,
+    saveTeamVacation,
+    deleteTeamVacation,
     importBatchItemsChunked,
     refreshScheduleData,
     deleteBatchItem,

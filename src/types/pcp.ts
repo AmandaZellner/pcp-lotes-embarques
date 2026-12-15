@@ -20,9 +20,14 @@ export type BatchCategory =
 
 export type CalendarExceptionType =
   | 'feriado'
+  | 'ponte'
   | 'ferias_coletivas'
   | 'troca_feriado'
   | 'meio_turno';
+
+export type CalendarScope = 'fabrica_geral' | ProductionSector;
+
+export type TeamVacationKind = 'coletiva' | 'setor' | 'individual';
 
 export type FabricationType = 'INTERNA' | 'TERCEIRIZADA' | 'MISTA';
 
@@ -208,6 +213,7 @@ export interface FactoryCalendarException {
   type: CalendarExceptionType;
   workdayWeight: number; // 0 | 0.5 | 1
   title: string;
+  scope?: CalendarScope; // 'fabrica_geral' | ProductionSector
   swappedWithDate: string; // YYYY-MM-DD or ''
   notes: string;
   tenantId: string;
@@ -216,6 +222,32 @@ export interface FactoryCalendarException {
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
+
+export interface TeamVacationRecord {
+  id: string;
+  kind: TeamVacationKind; // 'coletiva' | 'setor' | 'individual'
+  employeeName: string; // Collaborator name or 'Toda a Fábrica' / 'Equipe Tampos'
+  sector: CalendarScope; // 'fabrica_geral' | ProductionSector
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  notes: string;
+  tenantId: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export const CALENDAR_SCOPE_LABELS: Record<CalendarScope, string> = {
+  fabrica_geral: 'Fábrica Geral',
+  tampos: 'Tampos',
+  marcenaria: 'Marcenaria',
+  montagem: 'Montagem',
+  pintura: 'Pintura',
+  tapecaria: 'Tapeçaria',
+  almoxarifado: 'Almoxarifado',
+  expedicao: 'Expedição',
+};
 
 export interface BatchItem {
   id: string; // sanitized ISN Item Lote

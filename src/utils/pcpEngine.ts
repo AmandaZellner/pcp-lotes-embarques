@@ -1,6 +1,7 @@
 import type {
   BatchCategory,
   BatchItem,
+  CalendarScope,
   FabricationType,
   FactoryCalendarException,
   ProductionBatch,
@@ -11,8 +12,9 @@ import type {
   ShippingDay,
   SpecialStatus,
   StageStatus,
+  TeamVacationRecord,
 } from '../types/pcp';
-import { PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
+import { CALENDAR_SCOPE_LABELS, PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
 
 // ---------------------------------------------------------------------------
 // Timezone-safe ISO Date Utilities (local noon anchor prevents DST/UTC drift)
@@ -102,10 +104,17 @@ export const OFFICIAL_MAFRA_VACATION = {
   notes: 'Parada fabril coletiva Mafra-SC (18/12/2026 a 10/01/2027) · Retorno das atividades em 11/01/2027.',
 } as const;
 
+export interface CalendarWeightMapOptions {
+  sector?: ProductionSector;
+  teamVacations?: TeamVacationRecord[];
+}
+
 export function buildCalendarWeightMap(
   exceptions: FactoryCalendarException[],
+  options?: CalendarWeightMapOptions,
 ): Map<string, CalendarWeightInfo> {
   const map = new Map<string, CalendarWeightInfo>();
+  const targetSector = options?.sector;
 
   // Built-in floor for official Mafra-SC collective vacation (18/12/2026 to 10/01/2027; return 11/01/2027)
   // so deadline calculations immediately skip vacation days even before Firestore seeding completes.
@@ -125,6 +134,11 @@ export function buildCalendarWeightMap(
 
   for (const ex of exceptions) {
     if (!parseISODate(ex.date)) continue;
+
+    // Respect sector scoping: global ('fabrica_geral' or omitted) applies everywhere;
+    // sector-specific exceptions only apply when computing for that sector.
+    const scope: CalendarScope = ex.scope || 'fabrica_geral';
+    if (scope !== 'fabrica_geral' && scope !== targetSector) continue;
 
     if (ex.type === 'ferias_coletivas') {
       const endISO = ex.endDate && parseISODate(ex.endDate) ? ex.endDate : ex.date;
@@ -161,16 +175,205 @@ export function buildCalendarWeightMap(
         type: 'meio_turno',
       });
     } else {
-      // feriado
+      // feriado or ponte
       map.set(ex.date, {
         weight: 0,
         reason: ex.title,
-        type: 'feriado',
+        type: ex.type === 'ponte' ? 'ponte' : 'feriado',
       });
     }
   }
 
+  // Apply collective vacations and sector-wide stops registered in team_vacations
+  if (options?.teamVacations && options.teamVacations.length > 0) {
+    for (const vac of options.teamVacations) {
+      if (!parseISODate(vac.startDate) || !parseISODate(vac.endDate)) continue;
+      if (vac.kind === 'individual') continue; // Individual leave does not halt factory/sector workday
+      if (vac.kind === 'setor') {
+        if (!targetSector || vac.sector !== targetSector) continue;
+      } else if (vac.kind === 'coletiva') {
+        if (vac.sector !== 'fabrica_geral' && vac.sector !== targetSector) continue;
+      }
+
+      let cursor = vac.startDate;
+      let guard = 0;
+      const label =
+        vac.kind === 'coletiva'
+          ? `Férias Coletivas — ${vac.employeeName}`
+          : `Férias do Setor ${CALENDAR_SCOPE_LABELS[vac.sector] ?? vac.sector}`;
+      while (cursor && cursor <= vac.endDate && guard < 120) {
+        map.set(cursor, {
+          weight: 0,
+          reason: label,
+          type: 'ferias_coletivas',
+        });
+        cursor = addDaysISO(cursor, 1);
+        guard++;
+      }
+    }
+  }
+
   return map;
+}
+
+export interface PeriodWorkdaySummary {
+  totalWorkdays: number;
+  workedDaysThroughRef: number;
+  remainingWorkdays: number;
+  totalHours: number;
+  remainingHours: number;
+  holidaysAndStops: Array<{ date: string; reason: string; type: CalendarWeightInfo['type'] }>;
+  days: Array<{ date: string; weight: number; hours: number; info: CalendarWeightInfo }>;
+}
+
+export function computeWorkdaysInRange(
+  startISO: string,
+  endISO: string,
+  weightMap: Map<string, CalendarWeightInfo>,
+  refDateISO: string = todayISO(),
+  baseWeeklyHours = 42,
+): PeriodWorkdaySummary {
+  const days: PeriodWorkdaySummary['days'] = [];
+  const holidaysAndStops: PeriodWorkdaySummary['holidaysAndStops'] = [];
+  let totalWorkdays = 0;
+  let workedDaysThroughRef = 0;
+  let remainingWorkdays = 0;
+  let totalHours = 0;
+  let remainingHours = 0;
+
+  if (!parseISODate(startISO) || !parseISODate(endISO) || startISO > endISO) {
+    return {
+      totalWorkdays: 0,
+      workedDaysThroughRef: 0,
+      remainingWorkdays: 0,
+      totalHours: 0,
+      remainingHours: 0,
+      holidaysAndStops,
+      days,
+    };
+  }
+
+  let cursor = startISO;
+  let guard = 0;
+  while (cursor && cursor <= endISO && guard < 400) {
+    const { weight, hours, info } = getDayEffectiveHours5x2(cursor, weightMap, baseWeeklyHours);
+    days.push({ date: cursor, weight, hours, info });
+    totalWorkdays += weight;
+    totalHours += hours;
+
+    if (cursor <= refDateISO) {
+      workedDaysThroughRef += weight;
+    } else {
+      remainingWorkdays += weight;
+      remainingHours += hours;
+    }
+
+    if (info.type !== 'normal' && info.type !== 'fim_de_semana') {
+      holidaysAndStops.push({ date: cursor, reason: info.reason, type: info.type });
+    }
+
+    cursor = addDaysISO(cursor, 1);
+    guard++;
+  }
+
+  return {
+    totalWorkdays: Math.round(totalWorkdays * 10) / 10,
+    workedDaysThroughRef: Math.round(workedDaysThroughRef * 10) / 10,
+    remainingWorkdays: Math.round(remainingWorkdays * 10) / 10,
+    totalHours: Math.round(totalHours * 10) / 10,
+    remainingHours: Math.round(remainingHours * 10) / 10,
+    holidaysAndStops,
+    days,
+  };
+}
+
+export function getMonthDateBounds(year: number, monthIndex: number): {
+  startISO: string;
+  endISO: string;
+} {
+  const mm = String(monthIndex + 1).padStart(2, '0');
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  return {
+    startISO: `${year}-${mm}-01`,
+    endISO: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+export interface VacationPeriodSummary {
+  overlapping: Array<{
+    id: string;
+    kind: TeamVacationRecord['kind'];
+    employeeName: string;
+    sector: CalendarScope;
+    startDate: string;
+    endDate: string;
+    notes: string;
+    source: 'team_vacations' | 'factory_calendar';
+  }>;
+  totalCount: number;
+  individualCount: number;
+  collectiveOrSectorCount: number;
+}
+
+export function getActiveVacationsInRange(
+  startISO: string,
+  endISO: string,
+  teamVacations: TeamVacationRecord[],
+  calendarExceptions: FactoryCalendarException[],
+  sector?: ProductionSector,
+): VacationPeriodSummary {
+  const overlapping: VacationPeriodSummary['overlapping'] = [];
+
+  for (const v of teamVacations) {
+    if (!v.startDate || !v.endDate) continue;
+    if (v.startDate > endISO || v.endDate < startISO) continue;
+    if (sector && v.sector !== 'fabrica_geral' && v.sector !== sector) continue;
+    overlapping.push({
+      id: v.id,
+      kind: v.kind,
+      employeeName: v.employeeName,
+      sector: v.sector,
+      startDate: v.startDate,
+      endDate: v.endDate,
+      notes: v.notes,
+      source: 'team_vacations',
+    });
+  }
+
+  // Also include collective vacations registered directly in factory_calendar if not already duplicated
+  for (const ex of calendarExceptions) {
+    if (ex.type !== 'ferias_coletivas') continue;
+    const exEnd = ex.endDate || ex.date;
+    if (ex.date > endISO || exEnd < startISO) continue;
+    const exScope: CalendarScope = ex.scope || 'fabrica_geral';
+    if (sector && exScope !== 'fabrica_geral' && exScope !== sector) continue;
+    const dup = overlapping.some(
+      (o) => o.kind === 'coletiva' && o.startDate === ex.date && o.endDate === exEnd,
+    );
+    if (!dup) {
+      overlapping.push({
+        id: `cal_${ex.id}`,
+        kind: 'coletiva',
+        employeeName: ex.title,
+        sector: exScope,
+        startDate: ex.date,
+        endDate: exEnd,
+        notes: ex.notes,
+        source: 'factory_calendar',
+      });
+    }
+  }
+
+  overlapping.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const individualCount = overlapping.filter((o) => o.kind === 'individual').length;
+  const collectiveOrSectorCount = overlapping.length - individualCount;
+
+  return {
+    overlapping,
+    totalCount: overlapping.length,
+    individualCount,
+    collectiveOrSectorCount,
+  };
 }
 
 export function getDayWorkWeight(

@@ -10,32 +10,43 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CalendarDays, Database, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { CalendarDays, Database, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import type {
   BatchItem,
   CalendarExceptionType,
+  CalendarScope,
   FactoryCalendarException,
   ProductionBatch,
+  TeamVacationKind,
+  TeamVacationRecord,
 } from '../../types/pcp';
-import type { CalendarExceptionInput } from '../../hooks/usePcpData';
+import { CALENDAR_SCOPE_LABELS } from '../../types/pcp';
+import type { CalendarExceptionInput, TeamVacationInput } from '../../hooks/usePcpData';
 import {
   buildCalendarWeightMap,
+  computeWorkdaysInRange,
   formatBRDate,
   formatBRShortDate,
   formatDecimal,
   formatInt,
+  getActiveVacationsInRange,
   getMondayOfWeek,
+  getMonthDateBounds,
   getWeeksForYear,
+  todayISO,
 } from '../../utils/pcpEngine';
 
 interface Props {
   batches: ProductionBatch[];
   batchItems: BatchItem[];
   calendarExceptions: FactoryCalendarException[];
+  teamVacations: TeamVacationRecord[];
   canManage: boolean;
   loading: boolean;
   onSaveException: (input: CalendarExceptionInput) => Promise<void>;
   onDeleteException: (id: string) => Promise<void>;
+  onSaveTeamVacation: (input: TeamVacationInput) => Promise<void>;
+  onDeleteTeamVacation: (id: string) => Promise<void>;
   onSeedExceptions: (year: number) => Promise<void>;
 }
 
@@ -56,18 +67,37 @@ const MONTH_NAMES = [
 
 const EXCEPTION_TYPE_LABELS: Record<CalendarExceptionType, string> = {
   feriado: 'Feriado (0 dia útil)',
+  ponte: 'Ponte / Emenda (0 dia útil)',
   ferias_coletivas: 'Férias Coletivas (0 dia útil)',
   troca_feriado: 'Troca de Feriado',
   meio_turno: 'Meio-Turno / Jornada Reduzida (0,5 dia)',
 };
 
+const VACATION_KIND_LABELS: Record<TeamVacationKind, string> = {
+  coletiva: 'Férias Coletivas (Parada Fabril)',
+  setor: 'Férias Coletivas do Setor',
+  individual: 'Férias Individuais (Colaborador)',
+};
+
+const SCOPE_OPTIONS = Object.keys(CALENDAR_SCOPE_LABELS) as CalendarScope[];
+
 const EMPTY_EXCEPTION: CalendarExceptionInput = {
   date: '2027-04-30',
   endDate: '',
-  type: 'meio_turno',
-  workdayWeight: 0.5,
+  type: 'feriado',
+  workdayWeight: 0,
   title: '',
+  scope: 'fabrica_geral',
   swappedWithDate: '',
+  notes: '',
+};
+
+const EMPTY_VACATION: TeamVacationInput = {
+  kind: 'individual',
+  employeeName: '',
+  sector: 'tampos',
+  startDate: todayISO(),
+  endDate: todayISO(),
   notes: '',
 };
 
@@ -75,10 +105,13 @@ export function FactoryCalendarModule({
   batches,
   batchItems,
   calendarExceptions,
+  teamVacations,
   canManage,
   loading,
   onSaveException,
   onDeleteException,
+  onSaveTeamVacation,
+  onDeleteTeamVacation,
   onSeedExceptions,
 }: Props) {
   const [selectedYear, setSelectedYear] = useState<number>(2027);
@@ -86,13 +119,36 @@ export function FactoryCalendarModule({
   const [nominalWeeklyUpCap, setNominalWeeklyUpCap] = useState<number>(4200);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<CalendarExceptionInput>(EMPTY_EXCEPTION);
+  const [vacModalOpen, setVacModalOpen] = useState(false);
+  const [vacForm, setVacForm] = useState<TeamVacationInput>(EMPTY_VACATION);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
   const weightMap = useMemo(
-    () => buildCalendarWeightMap(calendarExceptions),
-    [calendarExceptions],
+    () => buildCalendarWeightMap(calendarExceptions, { teamVacations }),
+    [calendarExceptions, teamVacations],
   );
+
+  const today = useMemo(() => todayISO(), []);
+  const monthIndicator = useMemo(() => {
+    const [currYStr, currMStr] = today.split('-');
+    const targetYear = selectedMonth === 'ALL' ? Number(currYStr) || selectedYear : selectedYear;
+    const targetMonthIdx =
+      selectedMonth === 'ALL' ? (Number(currMStr) || 1) - 1 : selectedMonth;
+    const bounds = getMonthDateBounds(targetYear, targetMonthIdx);
+    const wd = computeWorkdaysInRange(bounds.startISO, bounds.endISO, weightMap, today, 42);
+    const vacs = getActiveVacationsInRange(
+      bounds.startISO,
+      bounds.endISO,
+      teamVacations,
+      calendarExceptions,
+    );
+    return {
+      label: `${String(targetMonthIdx + 1).padStart(2, '0')}/${targetYear}`,
+      ...wd,
+      vacSummary: vacs,
+    };
+  }, [today, selectedYear, selectedMonth, weightMap, teamVacations, calendarExceptions]);
 
   // Map batch items by batch code
   const itemsByBatchCode = useMemo(() => {
@@ -243,7 +299,7 @@ export function FactoryCalendarModule({
   }, [visibleWeeks]);
 
   const openCreateException = () => {
-    setForm({ ...EMPTY_EXCEPTION, date: `${selectedYear}-04-30` });
+    setForm({ ...EMPTY_EXCEPTION, date: `${selectedYear}-04-30`, scope: 'fabrica_geral' });
     setModalOpen(true);
   };
 
@@ -255,6 +311,7 @@ export function FactoryCalendarModule({
       type: ex.type,
       workdayWeight: ex.workdayWeight,
       title: ex.title,
+      scope: ex.scope || 'fabrica_geral',
       swappedWithDate: ex.swappedWithDate,
       notes: ex.notes,
     });
@@ -273,8 +330,87 @@ export function FactoryCalendarModule({
     }
   };
 
+  const openCreateVacation = () => {
+    setVacForm({ ...EMPTY_VACATION, startDate: today, endDate: today });
+    setVacModalOpen(true);
+  };
+
+  const openEditVacation = (vac: TeamVacationRecord) => {
+    setVacForm({
+      id: vac.id,
+      kind: vac.kind,
+      employeeName: vac.employeeName,
+      sector: vac.sector,
+      startDate: vac.startDate,
+      endDate: vac.endDate,
+      notes: vac.notes,
+    });
+    setVacModalOpen(true);
+  };
+
+  const handleSaveVacation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vacForm.employeeName.trim() || !vacForm.startDate || !vacForm.endDate) return;
+    if (vacForm.endDate < vacForm.startDate) return;
+    setSaving(true);
+    try {
+      await onSaveTeamVacation(vacForm);
+      setVacModalOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Remaining Workdays & Active Vacations Indicator Strip */}
+      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <CalendarDays className="w-4 h-4 text-blue-700 shrink-0" />
+            <span className="text-slate-600">
+              Dias úteis restantes em{' '}
+              <span className="font-mono font-semibold text-slate-800">{monthIndicator.label}</span>:
+            </span>
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
+              {formatDecimal(monthIndicator.remainingWorkdays, 1)} DU
+            </span>
+            <span className="font-mono tabular-nums text-slate-400">
+              ({formatDecimal(monthIndicator.remainingHours, 1)}h de{' '}
+              {formatDecimal(monthIndicator.totalWorkdays, 1)} DU · escala 5×2 / 42h)
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 border-l border-slate-200 pl-4">
+            <Users className="w-4 h-4 text-amber-700 shrink-0" />
+            <span className="text-slate-600">Férias ativas no mês:</span>
+            {monthIndicator.vacSummary.totalCount === 0 ? (
+              <span className="font-medium text-emerald-700">0 registros</span>
+            ) : (
+              <span className="font-medium text-amber-800">
+                <span className="font-mono tabular-nums font-semibold">
+                  {monthIndicator.vacSummary.totalCount}
+                </span>{' '}
+                ({monthIndicator.vacSummary.overlapping
+                  .slice(0, 2)
+                  .map((v) => `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]})`)
+                  .join(', ')}
+                {monthIndicator.vacSummary.overlapping.length > 2
+                  ? ` +${monthIndicator.vacSummary.overlapping.length - 2}`
+                  : ''}
+                )
+              </span>
+            )}
+          </div>
+        </div>
+
+        <span className="text-[11px] text-slate-500">
+          {canManage
+            ? 'Edição de calendário e férias habilitada (Admin PCP)'
+            : 'Modo visualização (edição restrita ao PCP)'}
+        </span>
+      </div>
+
       {/* Year & Month Controls */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -585,6 +721,7 @@ export function FactoryCalendarModule({
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <th className="py-2.5 px-4 whitespace-nowrap">Data / Período</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Tipo</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Abrangência</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">Peso Dia Útil</th>
                   <th className="py-2.5 px-3">Descrição</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Troca / Compensação</th>
@@ -599,7 +736,10 @@ export function FactoryCalendarModule({
                       {ex.endDate ? ` até ${formatBRDate(ex.endDate)}` : ''}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap font-medium text-slate-700">
-                      {EXCEPTION_TYPE_LABELS[ex.type]}
+                      {EXCEPTION_TYPE_LABELS[ex.type] ?? ex.type}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
+                      {CALENDAR_SCOPE_LABELS[ex.scope || 'fabrica_geral']}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
                       <span
@@ -649,8 +789,101 @@ export function FactoryCalendarModule({
         )}
       </div>
 
+      {/* Section 4: Férias Coletivas & Férias da Equipe (team_vacations) */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Calendário de Férias Coletivas &amp; Férias da Equipe
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Férias coletivas ou por setor descontam automaticamente os dias úteis no motor PCP; férias individuais exibem alerta no Dashboard do Setor.
+            </p>
+          </div>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openCreateVacation}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Cadastrar Férias
+            </button>
+          )}
+        </div>
+
+        {teamVacations.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <Users className="w-7 h-7 text-slate-400 mx-auto" />
+            <div className="text-sm font-medium text-slate-800">
+              Nenhuma férias de equipe cadastrada
+            </div>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Cadastre férias coletivas, paradas de setor ou férias individuais de colaboradores para acompanhamento em tempo real no Dashboard do Setor.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <th className="py-2.5 px-4 whitespace-nowrap">Período</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Modalidade</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Setor</th>
+                  <th className="py-2.5 px-3">Colaborador / Equipe</th>
+                  {canManage && <th className="py-2.5 px-4 text-right whitespace-nowrap">Ações</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {teamVacations.map((vac) => (
+                  <tr key={vac.id} className="hover:bg-slate-50/80">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                      {formatBRDate(vac.startDate)} até {formatBRDate(vac.endDate)}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap font-medium text-slate-700">
+                      {vac.kind === 'coletiva'
+                        ? 'Férias Coletivas'
+                        : vac.kind === 'setor'
+                          ? 'Parada de Setor'
+                          : 'Individual'}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
+                      {CALENDAR_SCOPE_LABELS[vac.sector]}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-800">
+                      <div className="font-medium">{vac.employeeName}</div>
+                      {vac.notes && <div className="text-[11px] text-slate-500">{vac.notes}</div>}
+                    </td>
+                    {canManage && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditVacation(vac)}
+                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
+                          title="Editar férias"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTeamVacation(vac.id)}
+                          className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer ml-1"
+                          title="Excluir férias"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Create/Edit Exception Modal */}
-      {modalOpen && (
+      {modalOpen && canManage && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-lg max-w-lg w-full shadow-lg overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
@@ -667,30 +900,51 @@ export function FactoryCalendarModule({
             </div>
 
             <form onSubmit={handleSaveException} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Tipo de Exceção *
-                </label>
-                <select
-                  value={form.type}
-                  onChange={(e) => {
-                    const nextType = e.target.value as CalendarExceptionType;
-                    const defaultWeight =
-                      nextType === 'meio_turno'
-                        ? 0.5
-                        : nextType === 'troca_feriado'
-                          ? 1
-                          : 0;
-                    setForm({ ...form, type: nextType, workdayWeight: defaultWeight });
-                  }}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                >
-                  {(Object.keys(EXCEPTION_TYPE_LABELS) as CalendarExceptionType[]).map((t) => (
-                    <option key={t} value={t}>
-                      {EXCEPTION_TYPE_LABELS[t]}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tipo de Exceção *
+                  </label>
+                  <select
+                    value={form.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value as CalendarExceptionType;
+                      const defaultWeight =
+                        nextType === 'meio_turno'
+                          ? 0.5
+                          : nextType === 'troca_feriado'
+                            ? 1
+                            : 0;
+                      setForm({ ...form, type: nextType, workdayWeight: defaultWeight });
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  >
+                    {(Object.keys(EXCEPTION_TYPE_LABELS) as CalendarExceptionType[]).map((t) => (
+                      <option key={t} value={t}>
+                        {EXCEPTION_TYPE_LABELS[t]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Abrangência
+                  </label>
+                  <select
+                    value={form.scope || 'fabrica_geral'}
+                    onChange={(e) =>
+                      setForm({ ...form, scope: e.target.value as CalendarScope })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  >
+                    {SCOPE_OPTIONS.map((sc) => (
+                      <option key={sc} value={sc}>
+                        {CALENDAR_SCOPE_LABELS[sc]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -819,6 +1073,150 @@ export function FactoryCalendarModule({
                   className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
                 >
                   {saving ? 'Salvando...' : 'Salvar Exceção'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create/Edit Team Vacation Modal (PCP Only) */}
+      {vacModalOpen && canManage && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg max-w-lg w-full shadow-lg overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                {vacForm.id ? 'Editar Férias da Equipe' : 'Cadastrar Férias Coletivas / Equipe'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setVacModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveVacation} className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Modalidade *
+                  </label>
+                  <select
+                    value={vacForm.kind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as TeamVacationKind;
+                      setVacForm({
+                        ...vacForm,
+                        kind: nextKind,
+                        sector: nextKind === 'coletiva' ? 'fabrica_geral' : vacForm.sector,
+                      });
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  >
+                    {(Object.keys(VACATION_KIND_LABELS) as TeamVacationKind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {VACATION_KIND_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Setor *
+                  </label>
+                  <select
+                    value={vacForm.sector}
+                    onChange={(e) =>
+                      setVacForm({ ...vacForm, sector: e.target.value as CalendarScope })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  >
+                    {SCOPE_OPTIONS.map((sc) => (
+                      <option key={sc} value={sc}>
+                        {CALENDAR_SCOPE_LABELS[sc]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  {vacForm.kind === 'individual' ? 'Nome do Colaborador *' : 'Descrição da Parada *'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={vacForm.employeeName}
+                  onChange={(e) => setVacForm({ ...vacForm, employeeName: e.target.value })}
+                  placeholder={
+                    vacForm.kind === 'individual'
+                      ? 'Ex: Carlos Pereira (Setor Tampos)'
+                      : 'Ex: Férias Coletivas Dez/2026'
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Data Início *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={vacForm.startDate}
+                    onChange={(e) => setVacForm({ ...vacForm, startDate: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Data Fim *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={vacForm.endDate}
+                    onChange={(e) => setVacForm({ ...vacForm, endDate: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Observações
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={vacForm.notes}
+                  onChange={(e) => setVacForm({ ...vacForm, notes: e.target.value })}
+                  placeholder="Detalhes sobre substituição ou retorno..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setVacModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? 'Salvando...' : 'Salvar Férias'}
                 </button>
               </div>
             </form>

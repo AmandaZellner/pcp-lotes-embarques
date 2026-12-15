@@ -24,10 +24,12 @@ import { BatchScheduleModule } from './components/modules/BatchScheduleModule';
 import { WeeklyQueueModule } from './components/modules/WeeklyQueueModule';
 import { SectorScheduleModule } from './components/modules/SectorScheduleModule';
 import { SectorOperationsModule } from './components/modules/SectorOperationsModule';
+import { SectorDashboardModule } from './components/modules/SectorDashboardModule';
 import { FactoryCalendarModule } from './components/modules/FactoryCalendarModule';
 import { ImportScheduleModule } from './components/modules/ImportScheduleModule';
 import { BiDashboardModule } from './components/modules/BiDashboardModule';
 import { AccessControlModal } from './components/AccessControlModal';
+import { CalendarVacationModal } from './components/CalendarVacationModal';
 import {
   PRODUCTION_SECTOR_LABELS,
   ROLE_META,
@@ -383,8 +385,12 @@ function WorkspaceShell() {
 
   const [activeTab, setActiveTab] = useState<PrimaryTab>('batches');
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarImportSubTab>('import');
+  const [sectorLeaderTab, setSectorLeaderTab] = useState<'operations' | 'dashboard'>('operations');
+  const [biSubTab, setBiSubTab] = useState<'overview' | 'sector'>('overview');
+  const [biDashboardSector, setBiDashboardSector] = useState<ProductionSector>('tampos');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
+  const [calendarModalOpen, setCalendarModalOpen] = useState(false);
   const [importVersion, setImportVersion] = useState(0);
 
   const pcpData = usePcpData(user && profile ? user.uid : null, realRole);
@@ -451,14 +457,21 @@ function WorkspaceShell() {
       {/* Navigation: Locked to Sector Operational View for Sector Leaders, Full 5-Tab Navigation for PCP */}
       <nav className="flex-1 px-3 py-5 space-y-1.5" aria-label="Menu Principal PCP">
         {isSectorLeaderView && effectiveSector ? (
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="px-3 text-[11px] font-medium text-slate-400">
               Operação do Setor
             </div>
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium bg-blue-700 text-white cursor-pointer"
+              onClick={() => {
+                setSectorLeaderTab('operations');
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                sectorLeaderTab === 'operations'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <Factory className="w-4 h-4 shrink-0" />
@@ -467,8 +480,27 @@ function WorkspaceShell() {
                 </span>
               </span>
             </button>
-            <div className="px-3 pt-2 text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80">
-              Visão dedicada de apontamento diário conectada em tempo real ao PCP. Edição de lotes, importações e metas permanece restrita ao PCP.
+            <button
+              type="button"
+              onClick={() => {
+                setSectorLeaderTab('dashboard');
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                sectorLeaderTab === 'dashboard'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  Dashboard {PRODUCTION_SECTOR_LABELS[effectiveSector]}
+                </span>
+              </span>
+            </button>
+            <div className="px-3 pt-2.5 text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80">
+              Visão dedicada de apontamento e acompanhamento do setor conectada em tempo real ao PCP. Configurações, metas e calendário permanecem exclusivos do PCP.
             </div>
           </div>
         ) : (
@@ -549,6 +581,20 @@ function WorkspaceShell() {
           </div>
         </div>
 
+        {permissions.canManageCalendar && !isSectorLeaderView && (
+          <button
+            type="button"
+            onClick={() => {
+              setCalendarModalOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <CalendarDays className="w-3.5 h-3.5 text-blue-400" />
+            Calendário &amp; Férias (PCP)
+          </button>
+        )}
+
         <div className="flex items-center gap-2 pt-1">
           {isPrimaryAdmin && (
             <button
@@ -619,7 +665,9 @@ function WorkspaceShell() {
               <span aria-hidden="true">/</span>
               <span className="text-slate-900 font-medium truncate">
                 {isSectorLeaderView && effectiveSector
-                  ? `Operação · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+                  ? sectorLeaderTab === 'dashboard'
+                    ? `Dashboard · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+                    : `Operação · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
                   : currentTabMeta.breadcrumb}
               </span>
             </div>
@@ -654,22 +702,37 @@ function WorkspaceShell() {
           }`}
         >
           {isSectorLeaderView && effectiveSector ? (
-            <SectorOperationsModule
-              sector={effectiveSector}
-              batches={pcpData.batches}
-              batchItems={pcpData.batchItems}
-              specialDeadlines={pcpData.specialDeadlines}
-              calendarExceptions={pcpData.calendarExceptions}
-              productRoutings={pcpData.productRoutings}
-              canEdit={permissions.canEditProduction}
-              userName={profile.displayName}
-              loading={pcpData.loadingData}
-              onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
-              onLogSectorProduction={pcpData.logSectorProduction}
-              onReportSectorOccurrence={pcpData.reportSectorOccurrence}
-              onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
-              onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
-            />
+            sectorLeaderTab === 'dashboard' ? (
+              <SectorDashboardModule
+                sector={effectiveSector}
+                batches={pcpData.batches}
+                batchItems={pcpData.batchItems}
+                specialDeadlines={pcpData.specialDeadlines}
+                calendarExceptions={pcpData.calendarExceptions}
+                teamVacations={pcpData.teamVacations}
+                productRoutings={pcpData.productRoutings}
+                canManageCalendar={false}
+                loading={pcpData.loadingData}
+              />
+            ) : (
+              <SectorOperationsModule
+                sector={effectiveSector}
+                batches={pcpData.batches}
+                batchItems={pcpData.batchItems}
+                specialDeadlines={pcpData.specialDeadlines}
+                calendarExceptions={pcpData.calendarExceptions}
+                teamVacations={pcpData.teamVacations}
+                productRoutings={pcpData.productRoutings}
+                canEdit={permissions.canEditProduction}
+                userName={profile.displayName}
+                loading={pcpData.loadingData}
+                onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
+                onLogSectorProduction={pcpData.logSectorProduction}
+                onReportSectorOccurrence={pcpData.reportSectorOccurrence}
+                onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
+                onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+              />
+            )
           ) : (
             <>
               {/* TAB 1: Programação de Lotes */}
@@ -679,6 +742,7 @@ function WorkspaceShell() {
                   batchItems={pcpData.batchItems}
                   specialDeadlines={pcpData.specialDeadlines}
                   calendarExceptions={pcpData.calendarExceptions}
+                  teamVacations={pcpData.teamVacations}
                   goalSettings={pcpData.goalSettings}
                   canManage={permissions.canManageBatches}
                   canEditRealized={permissions.canManageBatches || permissions.canEditProduction}
@@ -763,15 +827,71 @@ function WorkspaceShell() {
                 />
               )}
 
-          {/* TAB 4: Dashboard BI */}
+          {/* TAB 4: Dashboard BI (Visão Geral PCP + Dashboard do Setor) */}
           {activeTab === 'bi_dashboard' && (
-            <BiDashboardModule
-              batches={pcpData.batches}
-              batchItems={pcpData.batchItems}
-              productRoutings={pcpData.productRoutings}
-              loading={pcpData.loadingData}
-              onGoToImport={handleGoToImport}
-            />
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3.5 py-2">
+                <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+                  <button
+                    type="button"
+                    onClick={() => setBiSubTab('overview')}
+                    className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      biSubTab === 'overview'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Visão Geral PCP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBiSubTab('sector')}
+                    className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      biSubTab === 'sector'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Dashboard do Setor ({PRODUCTION_SECTOR_LABELS[biDashboardSector]})
+                  </button>
+                </div>
+
+                {permissions.canManageCalendar && (
+                  <button
+                    type="button"
+                    onClick={() => setCalendarModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    <CalendarDays className="w-3.5 h-3.5" />
+                    Gerenciar Feriados &amp; Férias
+                  </button>
+                )}
+              </div>
+
+              {biSubTab === 'overview' ? (
+                <BiDashboardModule
+                  batches={pcpData.batches}
+                  batchItems={pcpData.batchItems}
+                  productRoutings={pcpData.productRoutings}
+                  loading={pcpData.loadingData}
+                  onGoToImport={handleGoToImport}
+                />
+              ) : (
+                <SectorDashboardModule
+                  sector={biDashboardSector}
+                  onChangeSector={setBiDashboardSector}
+                  batches={pcpData.batches}
+                  batchItems={pcpData.batchItems}
+                  specialDeadlines={pcpData.specialDeadlines}
+                  calendarExceptions={pcpData.calendarExceptions}
+                  teamVacations={pcpData.teamVacations}
+                  productRoutings={pcpData.productRoutings}
+                  canManageCalendar={permissions.canManageCalendar}
+                  onOpenCalendarModal={() => setCalendarModalOpen(true)}
+                  loading={pcpData.loadingData}
+                />
+              )}
+            </div>
           )}
 
           {/* TAB 5: Calendário & Importação (2 internal sub-tabs) */}
@@ -803,7 +923,7 @@ function WorkspaceShell() {
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Calendário Fabril &amp; Exceções
+                    Calendário Fabril &amp; Férias
                   </button>
                 </div>
               </div>
@@ -827,10 +947,13 @@ function WorkspaceShell() {
                   batches={pcpData.batches}
                   batchItems={pcpData.batchItems}
                   calendarExceptions={pcpData.calendarExceptions}
+                  teamVacations={pcpData.teamVacations}
                   canManage={permissions.canManageCalendar}
                   loading={pcpData.loadingData}
                   onSaveException={pcpData.saveCalendarException}
                   onDeleteException={pcpData.deleteCalendarException}
+                  onSaveTeamVacation={pcpData.saveTeamVacation}
+                  onDeleteTeamVacation={pcpData.deleteTeamVacation}
                   onSeedExceptions={pcpData.seedDefaultCalendarExceptions}
                 />
               )}
@@ -850,6 +973,21 @@ function WorkspaceShell() {
           onAccessesChanged={() => {
             void refreshBootstrapStatus();
           }}
+        />
+      )}
+
+      {/* Calendário Fabril & Férias da Equipe (Exclusivo Admin PCP) */}
+      {permissions.canManageCalendar && (
+        <CalendarVacationModal
+          open={calendarModalOpen}
+          onClose={() => setCalendarModalOpen(false)}
+          canManage={permissions.canManageCalendar}
+          calendarExceptions={pcpData.calendarExceptions}
+          teamVacations={pcpData.teamVacations}
+          onSaveException={pcpData.saveCalendarException}
+          onDeleteException={pcpData.deleteCalendarException}
+          onSaveTeamVacation={pcpData.saveTeamVacation}
+          onDeleteTeamVacation={pcpData.deleteTeamVacation}
         />
       )}
     </div>

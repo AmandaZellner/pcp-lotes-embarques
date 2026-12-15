@@ -127,20 +127,42 @@ service cloud.firestore {
         'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'date', 'endDate', 'type', 'workdayWeight', 'title', 'swappedWithDate',
+        'date', 'endDate', 'type', 'workdayWeight', 'title', 'scope', 'swappedWithDate',
         'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
       ]) &&
       isValidDateStr(data.date) &&
       isOptionalDateStr(data.endDate) &&
-      data.type in ['feriado', 'ferias_coletivas', 'troca_feriado', 'meio_turno'] &&
+      data.type in ['feriado', 'ponte', 'ferias_coletivas', 'troca_feriado', 'meio_turno'] &&
       data.workdayWeight is number && (data.workdayWeight == 0 || data.workdayWeight == 0.5 || data.workdayWeight == 1) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      (!('scope' in data) || data.scope in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado']) &&
       isOptionalDateStr(data.swappedWithDate) &&
       data.notes is string && data.notes.size() <= 300 &&
       data.tenantId == 'pcp_francobachot' &&
       data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
       data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
-      data.updatedBy == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTeamVacation(data) {
+      return data.keys().hasAll([
+        'kind', 'employeeName', 'sector', 'startDate', 'endDate',
+        'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'kind', 'employeeName', 'sector', 'startDate', 'endDate',
+        'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.kind in ['coletiva', 'setor', 'individual'] &&
+      data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120 &&
+      data.sector in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado'] &&
+      isValidDateStr(data.startDate) &&
+      isValidDateStr(data.endDate) &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -408,12 +430,44 @@ service cloud.firestore {
       allow delete: if isValidId(deadlineId) && existing().tenantId == 'pcp_francobachot';
     }
 
-    // 2. Factory Calendar Exceptions (Calendário Fabril)
+    // 2. Factory Calendar Exceptions (Calendário Fabril — Feriados, Pontes, Trocas e Meios-Turnos)
     match /factory_calendar/{exceptionId} {
       allow get: if isValidId(exceptionId) && isTenantDocRead();
       allow list: if existing().tenantId == 'pcp_francobachot';
-      allow create, update: if isValidId(exceptionId) && isTenantDocWrite();
+      allow create: if isValidId(exceptionId) &&
+        isValidCalendarException(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(exceptionId) &&
+        isValidCalendarException(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'endDate', 'type', 'workdayWeight', 'title', 'scope',
+          'swappedWithDate', 'notes', 'updatedBy', 'updatedAt'
+        ]);
       allow delete: if isValidId(exceptionId) && existing().tenantId == 'pcp_francobachot';
+    }
+
+    // 2B. Team & Collective Vacations (Férias Coletivas, por Setor e Individuais da Equipe)
+    match /team_vacations/{vacationId} {
+      allow get: if isValidId(vacationId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create: if isValidId(vacationId) &&
+        isValidTeamVacation(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(vacationId) &&
+        isValidTeamVacation(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'employeeName', 'sector', 'startDate', 'endDate',
+          'notes', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(vacationId) && existing().tenantId == 'pcp_francobachot';
     }
 
     // 3. Batch Items (Programação Geral — keyed by ISN Item Lote)
