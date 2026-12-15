@@ -314,11 +314,9 @@ async function tryApiJson<T>(
 
 export async function fetchBootstrapStatus(): Promise<{
   needsAdminSetup: boolean;
-  users: PublicSectorUser[];
 }> {
   const apiRes = await tryApiJson<{
     needsAdminSetup?: boolean;
-    users?: PublicSectorUser[];
     error?: string;
   }>('/api/auth/bootstrap-status', {
     method: 'GET',
@@ -327,37 +325,25 @@ export async function fetchBootstrapStatus(): Promise<{
 
   if (!apiRes.fallbackToStatic) {
     if (!apiRes.ok) {
-      throw new Error(apiRes.data.error || 'Não foi possível carregar os usuários cadastrados.');
+      throw new Error(apiRes.data.error || 'Não foi possível verificar o status do sistema.');
     }
     return {
       needsAdminSetup: Boolean(apiRes.data.needsAdminSetup),
-      users: Array.isArray(apiRes.data.users) ? apiRes.data.users : [],
     };
   }
 
-  // Static hosting (GitHub Pages): read sector_accesses directly from Firestore
-  const docs = await fetchAllSectorAccessDocsStatic();
-  const amandaDoc = docs.find((d) => d.usernameSlug === PRIMARY_ADMIN_SLUG);
+  // Static hosting (GitHub Pages): check only Primary Admin setup status (no public user list)
+  if (!db) {
+    throw new Error('Firestore não inicializado.');
+  }
+  const amandaSnap = await getDoc(doc(db, 'sector_accesses', PRIMARY_ADMIN_SLUG));
+  const amandaDoc = amandaSnap.exists() ? (amandaSnap.data() as SectorAccessDoc) : null;
   const amandaHasPassword = Boolean(
     amandaDoc && amandaDoc.passwordConfigured && amandaDoc.passwordHash,
   );
-  const publicUsers =
-    docs.length > 0
-      ? docs.filter((d) => d.active !== false).map(toPublicUser)
-      : DEFAULT_SECTOR_ACCESSES.map((d) => ({
-          id: usernameToSlug(d.username),
-          username: d.username,
-          displayName: d.displayName,
-          role: d.role,
-          sector: d.sector,
-          isPrimaryAdmin: d.isPrimaryAdmin,
-          active: true,
-          passwordConfigured: false,
-        }));
 
   return {
     needsAdminSetup: !amandaHasPassword,
-    users: publicUsers,
   };
 }
 

@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   BarChart3,
   CalendarDays,
   CalendarRange,
   Eye,
   EyeOff,
   Factory,
+  Info,
   KeyRound,
   ListOrdered,
   Lock,
-  LogIn,
   LogOut,
   Menu,
   ShieldCheck,
@@ -88,7 +89,6 @@ const SIDEBAR_TABS: Array<{
 
 function LoginScreen() {
   const {
-    availableUsers,
     needsAdminSetup,
     authError,
     clearAuthError,
@@ -100,14 +100,9 @@ function LoginScreen() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!username && availableUsers.length > 0) {
-      setUsername(availableUsers[0].username);
-    }
-  }, [availableUsers, username]);
 
   const handleStandardLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,7 +111,7 @@ function LoginScreen() {
     const cleanUser = username.trim();
     const cleanPass = password.trim();
     if (!cleanUser || !cleanPass) {
-      setLocalError('Informe o Usuário / Setor e a senha exclusiva.');
+      setLocalError('Informe seu usuário e senha de acesso.');
       return;
     }
     setSubmitting(true);
@@ -133,7 +128,7 @@ function LoginScreen() {
     clearAuthError();
     const cleanPass = password.trim();
     if (cleanPass.length < 6) {
-      setLocalError('Defina uma senha com pelo menos 6 caracteres para Amanda Zellner.');
+      setLocalError('Defina uma senha com pelo menos 6 caracteres para a Administradora Principal.');
       return;
     }
     if (cleanPass !== confirmPassword.trim()) {
@@ -148,292 +143,220 @@ function LoginScreen() {
     }
   };
 
-  const selectedQuickOption = availableUsers.some(
-    (u) => u.username.toLowerCase() === username.trim().toLowerCase(),
-  )
-    ? username.trim().toLowerCase()
-    : '';
-
-  const formatUserOptionLabel = (u: (typeof availableUsers)[number]) => {
-    const roleTag = u.isPrimaryAdmin
-      ? 'Admin Principal'
-      : u.role === 'admin_pcp'
-        ? 'Admin PCP'
-        : u.role === 'gerencia'
-          ? 'Gerência'
-          : u.role === 'producao'
-            ? `Setor ${u.sector || 'Produção'}`
-            : ROLE_META[u.role].label;
-    return `${u.displayName} (${u.username}) · ${roleTag}`;
-  };
-
   const activeError = localError || authError;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
-      {/* Left Industrial Brand Panel */}
-      <div className="lg:w-1/2 bg-slate-900 text-slate-100 p-8 sm:p-12 lg:p-16 flex flex-col justify-between">
-        <div>
-          <div className="inline-flex items-center gap-2 text-lg font-bold tracking-tight text-white">
-            <Factory className="w-5 h-5 text-blue-400" />
-            <span>PCP Industrial · Franco Bachot</span>
-          </div>
-          <h1 className="mt-10 text-3xl sm:text-4xl font-bold tracking-tight text-white leading-tight max-w-lg">
-            Programação de Lotes, Prazos &amp; Embarques
-          </h1>
-          <p className="mt-4 text-sm text-slate-300 leading-relaxed max-w-md">
-            Ambiente integrado de Planejamento e Controle da Produção para gestão de lotes por linha, calendário fabril em UPs (42h), apontamento setorial em tempo real e matriz logística de embarques.
-          </p>
-
-          <div className="mt-10 border-t border-slate-800 pt-7 space-y-3.5 max-w-md">
-            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Acesso por Usuário / Setor &amp; Senha Exclusiva
-            </div>
-            <div className="space-y-2.5 text-xs text-slate-300">
-              <div>
-                <span className="font-semibold text-white">Admin Principal:</span> Amanda Zellner
-                (acesso total + gestão exclusiva de senhas).
-              </div>
-              <div>
-                <span className="font-semibold text-white">Admin PCP:</span> Andrieli e Luis
-                Gabriel (operação completa do PCP).
-              </div>
-              <div>
-                <span className="font-semibold text-white">Gerência:</span> Josué, Anderson Gomes e
-                Ana Maria (visualização somente leitura).
-              </div>
-              <div>
-                <span className="font-semibold text-white">Chão de Fábrica:</span> Setor de Tampos e
-                demais setores (apontamento direto sem conta Google).
-              </div>
-            </div>
-          </div>
+    <div className="min-h-screen bg-[#0b132b] flex flex-col items-center justify-center px-4 py-10">
+      {/* Brand Header Above Card */}
+      <div className="flex flex-col items-center text-center mb-7">
+        <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-blue-500/35 flex items-center justify-center shadow-sm mb-3">
+          <Factory className="w-6 h-6 text-blue-400" />
         </div>
-
-        <div className="mt-12 text-xs text-slate-500">
-          Jornada 5x2 · 42h semanais (8,4h/dia) · Linha 1 base +62d · Linha 2 (ZEALL/ENJOY) +69d
-        </div>
+        <h1 className="text-2xl font-bold tracking-tight text-white">PCP Industrial</h1>
+        <p className="text-xs font-medium text-slate-400 tracking-wide mt-0.5">Franco Bachot</p>
       </div>
 
-      {/* Right Login Card */}
-      <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg shadow-xs p-7 sm:p-8 space-y-6">
-          {needsAdminSetup ? (
-            <>
-              <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-50 border border-blue-200 text-[11px] font-semibold text-blue-800 mb-3">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Primeiro Acesso · Configuração Inicial
-                </div>
-                <h2 className="text-xl font-semibold text-slate-900">
-                  Definir Senha de Amanda Zellner
-                </h2>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Configure a senha da Administradora Principal para liberar o sistema e definir as senhas individuais dos demais setores no painel <strong>Acessos</strong>.
-                </p>
+      {/* Centered White Authentication Card */}
+      <div className="w-full max-w-[420px] bg-white rounded-2xl shadow-2xl border border-slate-200/80 p-7 sm:p-8">
+        {needsAdminSetup ? (
+          <div className="space-y-5">
+            <div className="text-center">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto mb-3.5">
+                <ShieldCheck className="w-6 h-6 text-blue-600" />
               </div>
+              <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+                Configuração Inicial
+              </h2>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                Defina a senha da Administradora Principal (<strong>Amanda Zellner</strong>) para liberar o acesso ao sistema.
+              </p>
+            </div>
 
-              {activeError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
-                  {activeError}
-                </div>
-              )}
+            {activeError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                {activeError}
+              </div>
+            )}
 
-              <form onSubmit={handleFirstRunSetup} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Administradora Principal
-                  </label>
-                  <div className="h-10 px-3 flex items-center justify-between bg-slate-50 border border-slate-200 rounded-md text-xs">
-                    <span className="font-semibold text-slate-900">Amanda Zellner</span>
-                    <span className="font-mono text-slate-500">amanda.zellner</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="setup-admin-password"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Nova Senha Principal (mín. 6 caracteres)
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="setup-admin-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      placeholder="Digite a senha exclusiva..."
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="setup-admin-confirm"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Confirmar Senha Principal
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="setup-admin-confirm"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      placeholder="Repita a senha..."
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+            <form onSubmit={handleFirstRunSetup} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="setup-admin-password"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600 mb-1.5"
                 >
-                  <KeyRound className="w-4 h-4" />
-                  {submitting ? 'Salvando...' : 'Definir Senha e Entrar no PCP'}
-                </button>
-              </form>
-            </>
-          ) : (
-            <>
-              <div>
-                <h2 className="text-xl font-semibold text-slate-900">Acesso ao Sistema PCP</h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Selecione ou digite seu <strong>Usuário / Setor</strong> e informe sua senha exclusiva.
-                </p>
+                  NOVA SENHA PRINCIPAL
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="setup-admin-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Mínimo 6 caracteres"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-11 pl-10 pr-10 text-sm text-slate-900 bg-slate-50/70 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
-              {activeError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
-                  {activeError}
+              <div>
+                <label
+                  htmlFor="setup-admin-confirm"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600 mb-1.5"
+                >
+                  CONFIRMAR SENHA
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="setup-admin-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Repita a senha"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full h-11 pl-10 pr-3.5 text-sm text-slate-900 bg-slate-50/70 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
+                  />
                 </div>
-              )}
+              </div>
 
-              <form onSubmit={handleStandardLogin} className="space-y-4">
-                {availableUsers.length > 0 && (
-                  <div>
-                    <label
-                      htmlFor="login-sector-select"
-                      className="block text-xs font-medium text-slate-700 mb-1.5"
-                    >
-                      Seleção Rápida de Usuário / Setor
-                    </label>
-                    <select
-                      id="login-sector-select"
-                      value={selectedQuickOption}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          setUsername(e.target.value);
-                          setLocalError(null);
-                          clearAuthError();
-                        }
-                      }}
-                      className="w-full h-10 px-3 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600"
-                    >
-                      <option value="">Selecionar usuário ou setor...</option>
-                      {availableUsers.map((u) => (
-                        <option key={u.id} value={u.username}>
-                          {formatUserOptionLabel(u)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{submitting ? 'Salvando...' : 'Definir Senha e Entrar'}</span>
+                {!submitting && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="text-center">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto mb-3.5">
+                <ShieldCheck className="w-6 h-6 text-blue-600" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+                Autenticação de Usuário
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Informe seu usuário e senha de acesso
+              </p>
+            </div>
 
-                <div>
-                  <label
-                    htmlFor="login-username-input"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Usuário / Setor
-                  </label>
-                  <div className="relative">
-                    <UserRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="login-username-input"
-                      type="text"
-                      required
-                      autoComplete="username"
-                      placeholder="Ex: amanda.zellner, andrieli.pcp, lider.tampos"
-                      value={username}
-                      onChange={(e) => {
-                        setUsername(e.target.value);
-                        setLocalError(null);
-                      }}
-                      className="w-full h-10 pl-9 pr-3 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
+            {activeError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                {activeError}
+              </div>
+            )}
+
+            <form onSubmit={handleStandardLogin} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="login-username-input"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600 mb-1.5"
+                >
+                  USUÁRIO
+                </label>
+                <div className="relative">
+                  <UserRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="login-username-input"
+                    type="text"
+                    required
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder="digite seu usuário"
+                    value={username}
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      setLocalError(null);
+                      clearAuthError();
+                    }}
+                    className="w-full h-11 pl-10 pr-3.5 text-sm text-slate-900 bg-slate-50/70 border border-slate-300 rounded-lg placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
+                  />
                 </div>
+              </div>
 
-                <div>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label
                     htmlFor="login-password-input"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600"
                   >
-                    Senha Exclusiva
+                    SENHA DE ACESSO
                   </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="login-password-input"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="current-password"
-                      placeholder="Digite sua senha..."
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        setLocalError(null);
-                      }}
-                      className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotHelp((v) => !v)}
+                    className="text-[11px] font-medium text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Esqueci minha senha
+                  </button>
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <LogIn className="w-4 h-4" />
-                  {submitting ? 'Validando acesso...' : 'Entrar no Sistema'}
-                </button>
-              </form>
-
-              <div className="pt-4 border-t border-slate-100 text-[11px] text-slate-500">
-                Esqueceu ou precisa criar a senha do seu setor? Solicite à Administradora Principal (<strong>Amanda Zellner</strong>).
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="login-password-input"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    placeholder="Sua senha"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setLocalError(null);
+                      clearAuthError();
+                    }}
+                    className="w-full h-11 pl-10 pr-10 text-sm text-slate-900 bg-slate-50/70 border border-slate-300 rounded-lg placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
-            </>
-          )}
-        </div>
+
+              {showForgotHelp && (
+                <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5 leading-relaxed">
+                  <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                  <span>
+                    Para redefinir ou criar sua senha de acesso, solicite à Administradora Principal <strong>Amanda Zellner</strong> no painel de gestão de acessos do PCP.
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-50 mt-1"
+              >
+                <span>{submitting ? 'Validando acesso...' : 'Entrar no Sistema'}</span>
+                {!submitting && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -468,8 +391,8 @@ function WorkspaceShell() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-600 font-medium">Carregando sistema PCP...</div>
+      <div className="min-h-screen bg-[#0b132b] flex items-center justify-center p-6">
+        <div className="text-sm text-slate-300 font-medium">Carregando sistema PCP...</div>
       </div>
     );
   }

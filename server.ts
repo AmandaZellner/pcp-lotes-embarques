@@ -484,38 +484,27 @@ async function createServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
-  // 1. Bootstrap status + non-sensitive user/sector list for login selector
+  // 1. Bootstrap status check (returns only whether initial Primary Admin setup is required; never exposes user list)
   app.get('/api/auth/bootstrap-status', async (_req: Request, res: Response) => {
     try {
-      const docs = await fetchAllSectorAccessDocs();
-      const amandaDoc = docs.find((d) => d.usernameSlug === PRIMARY_ADMIN_SLUG);
       const envAdminPass = getEnvAdminPassword();
+      if (envAdminPass) {
+        res.json({ needsAdminSetup: false });
+        return;
+      }
+      const amandaSnap = await getDoc(doc(db, 'sector_accesses', PRIMARY_ADMIN_SLUG));
+      const amandaDoc = amandaSnap.exists() ? (amandaSnap.data() as SectorAccessDoc) : null;
       const amandaHasPassword = Boolean(
-        envAdminPass || (amandaDoc && amandaDoc.passwordConfigured && amandaDoc.passwordHash),
+        amandaDoc && amandaDoc.passwordConfigured && amandaDoc.passwordHash,
       );
-
-      const publicUsers =
-        docs.length > 0
-          ? docs.filter((d) => d.active !== false).map(toPublicUser)
-          : DEFAULT_ROSTER.map((d) => ({
-              id: usernameToSlug(d.username),
-              username: d.username,
-              displayName: d.displayName,
-              role: d.role,
-              sector: d.sector,
-              isPrimaryAdmin: d.isPrimaryAdmin,
-              active: true,
-              passwordConfigured: d.isPrimaryAdmin && Boolean(envAdminPass),
-            }));
 
       res.json({
         needsAdminSetup: !amandaHasPassword,
-        users: publicUsers,
       });
     } catch (err) {
       console.error('[Auth] bootstrap-status error:', err);
       res.status(500).json({
-        error: 'Não foi possível consultar os acessos cadastrados no Firestore.',
+        error: 'Não foi possível verificar o status inicial do sistema no Firestore.',
       });
     }
   });

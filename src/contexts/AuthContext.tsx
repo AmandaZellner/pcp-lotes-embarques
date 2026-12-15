@@ -1,12 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { TENANT_ID } from '../firebase';
 import {
-  DEFAULT_SECTOR_ACCESSES,
   resolveLinkedProductionSector,
   ROLE_META,
-  usernameToSlug,
   type ProductionSector,
-  type PublicSectorUser,
   type UserProfile,
   type UserRole,
 } from '../types/pcp';
@@ -34,7 +31,6 @@ interface AuthContextValue {
   previewRole: UserRole | null;
   previewSector: ProductionSector | null;
   setPreviewRole: (role: UserRole | null, sector?: ProductionSector | null) => void;
-  availableUsers: PublicSectorUser[];
   needsAdminSetup: boolean;
   loading: boolean;
   authError: string | null;
@@ -47,24 +43,10 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function fallbackPublicUsers(): PublicSectorUser[] {
-  return DEFAULT_SECTOR_ACCESSES.map((u) => ({
-    id: usernameToSlug(u.username),
-    username: u.username,
-    displayName: u.displayName,
-    role: u.role,
-    sector: u.sector,
-    isPrimaryAdmin: u.isPrimaryAdmin,
-    active: true,
-    passwordConfigured: false,
-  }));
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Bearer session token and user state live strictly in React memory (never localStorage/sessionStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [sessionUser, setSessionUser] = useState<AuthenticatedSessionUser | null>(null);
-  const [availableUsers, setAvailableUsers] = useState<PublicSectorUser[]>(fallbackPublicUsers);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [previewRole, setPreviewRoleState] = useState<UserRole | null>(null);
   const [previewSector, setPreviewSectorState] = useState<ProductionSector | null>(null);
@@ -75,9 +57,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const data = await fetchBootstrapStatus();
       setNeedsAdminSetup(Boolean(data.needsAdminSetup));
-      if (Array.isArray(data.users) && data.users.length > 0) {
-        setAvailableUsers(data.users);
-      }
     } catch (err) {
       console.warn('[Auth] Falha ao consultar bootstrap-status:', err);
     } finally {
@@ -214,7 +193,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPreviewRoleState(r);
         setPreviewSectorState(r === 'producao' ? sec ?? null : null);
       },
-      availableUsers,
       needsAdminSetup,
       loading,
       authError,
@@ -236,7 +214,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       permissions,
       previewRole,
       previewSector,
-      availableUsers,
       needsAdminSetup,
       loading,
       authError,
