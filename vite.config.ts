@@ -4,8 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
+    // Use relative asset paths in production builds so GitHub Pages subpaths
+    // (e.g. /pcp-lotes-embarques/) and root deployments both load cleanly
+    // without depending on CI environment variables.
+    base: command === 'build' ? './' : '/',
     plugins: [
       react(),
       tailwindcss(),

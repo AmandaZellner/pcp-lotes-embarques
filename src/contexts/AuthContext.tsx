@@ -11,15 +11,15 @@ import {
   type UserRole,
 } from '../types/pcp';
 
-export interface AuthenticatedSessionUser {
-  uid: string;
-  username: string;
-  usernameSlug: string;
-  displayName: string;
-  role: Exclude<UserRole, 'visualizacao'>;
-  sector: string;
-  isPrimaryAdmin: boolean;
-}
+import {
+  clearStaticSession,
+  fetchBootstrapStatus,
+  loginWithSectorCredentials,
+  setupPrimaryAdminAccount,
+  type AuthenticatedSessionUser,
+} from '../utils/sectorAuthClient';
+
+export type { AuthenticatedSessionUser };
 
 interface AuthContextValue {
   user: AuthenticatedSessionUser | null;
@@ -73,17 +73,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshBootstrapStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/bootstrap-status', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) {
-        throw new Error('Não foi possível carregar os usuários cadastrados.');
-      }
-      const data = (await res.json()) as {
-        needsAdminSetup?: boolean;
-        users?: PublicSectorUser[];
-      };
+      const data = await fetchBootstrapStatus();
       setNeedsAdminSetup(Boolean(data.needsAdminSetup));
       if (Array.isArray(data.users) && data.users.length > 0) {
         setAvailableUsers(data.users);
@@ -103,64 +93,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (username: string, password: string): Promise<boolean> => {
       setAuthError(null);
       try {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
-        });
-        const data = (await res.json()) as {
-          token?: string;
-          user?: AuthenticatedSessionUser;
-          error?: string;
-        };
-        if (!res.ok || !data.token || !data.user) {
-          setAuthError(data.error || 'Usuário/setor ou senha inválidos.');
+        const result = await loginWithSectorCredentials(username, password);
+        if (!result.ok) {
+          setAuthError(result.error);
           return false;
         }
-        setAuthToken(data.token);
-        setSessionUser(data.user);
+        setAuthToken(result.token);
+        setSessionUser(result.user);
         setPreviewRoleState(null);
         setPreviewSectorState(null);
         return true;
-      } catch {
-        setAuthError('Não foi possível conectar ao servidor de autenticação.');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível conectar ao serviço de autenticação.',
+        );
         return false;
       }
     },
     [],
   );
 
-  const setupPrimaryAdmin = useCallback(async (password: string): Promise<boolean> => {
-    setAuthError(null);
-    try {
-      const res = await fetch('/api/auth/setup-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = (await res.json()) as {
-        token?: string;
-        user?: AuthenticatedSessionUser;
-        error?: string;
-      };
-      if (!res.ok || !data.token || !data.user) {
-        setAuthError(data.error || 'Não foi possível configurar a senha inicial.');
+  const setupPrimaryAdmin = useCallback(
+    async (password: string): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const result = await setupPrimaryAdminAccount(password);
+        if (!result.ok) {
+          setAuthError(result.error);
+          return false;
+        }
+        setNeedsAdminSetup(false);
+        setAuthToken(result.token);
+        setSessionUser(result.user);
+        setPreviewRoleState(null);
+        setPreviewSectorState(null);
+        void refreshBootstrapStatus();
+        return true;
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível concluir a configuração inicial.',
+        );
         return false;
       }
-      setNeedsAdminSetup(false);
-      setAuthToken(data.token);
-      setSessionUser(data.user);
-      setPreviewRoleState(null);
-      setPreviewSectorState(null);
-      void refreshBootstrapStatus();
-      return true;
-    } catch {
-      setAuthError('Não foi possível conectar ao servidor para concluir o primeiro acesso.');
-      return false;
-    }
-  }, [refreshBootstrapStatus]);
+    },
+    [refreshBootstrapStatus],
+  );
 
   const logout = useCallback(async () => {
+    clearStaticSession();
     setPreviewRoleState(null);
     setPreviewSectorState(null);
     setAuthToken(null);

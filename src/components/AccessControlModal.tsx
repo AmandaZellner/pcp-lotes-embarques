@@ -20,6 +20,12 @@ import {
   type SectorAccessRecord,
   type UserRole,
 } from '../types/pcp';
+import {
+  deleteSectorAccess,
+  listSectorAccesses,
+  saveSectorAccess,
+  seedDefaultSectorAccesses,
+} from '../utils/sectorAuthClient';
 
 interface Props {
   open: boolean;
@@ -106,25 +112,13 @@ export function AccessControlModal({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/admin/accesses', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-          Accept: 'application/json',
-        },
-      });
-      const data = (await res.json()) as {
-        accesses?: SectorAccessRecord[];
-        error?: string;
-      };
-      if (!res.ok || !Array.isArray(data.accesses)) {
-        setErrorMsg(data.error || 'Não foi possível carregar os acessos cadastrados.');
-        return;
-      }
-      setRecords(data.accesses);
-      hydrateDrafts(data.accesses);
-    } catch {
-      setErrorMsg('Falha de conexão ao carregar acessos por setor.');
+      const list = await listSectorAccesses(authToken);
+      setRecords(list);
+      hydrateDrafts(list);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Falha de conexão ao carregar acessos por setor.',
+      );
     } finally {
       setLoading(false);
     }
@@ -206,31 +200,15 @@ export function AccessControlModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await fetch('/api/admin/accesses', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          username: rec.username,
-          displayName: draft.displayName.trim() || rec.displayName,
-          role: rec.isPrimaryAdmin ? 'admin_pcp' : draft.role,
-          sector: rec.isPrimaryAdmin ? 'PCP' : draft.sector,
-          active: true,
-          password: trimmedPass || undefined,
-        }),
+      const saved = await saveSectorAccess(authToken, {
+        username: rec.username,
+        displayName: draft.displayName.trim() || rec.displayName,
+        role: rec.isPrimaryAdmin ? 'admin_pcp' : draft.role,
+        sector: rec.isPrimaryAdmin ? 'PCP' : draft.sector,
+        active: true,
+        password: trimmedPass || undefined,
       });
-      const data = (await res.json()) as {
-        access?: SectorAccessRecord;
-        error?: string;
-      };
-      if (!res.ok || !data.access) {
-        setErrorMsg(data.error || 'Falha ao salvar acesso no Firestore.');
-        return;
-      }
 
-      const saved = data.access;
       setRecords((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));
       setDrafts((prev) => ({
         ...prev,
@@ -249,8 +227,10 @@ export function AccessControlModal({
       window.setTimeout(() => {
         setSavedId((curr) => (curr === saved.id ? null : curr));
       }, 2200);
-    } catch {
-      setErrorMsg('Falha de rede ao salvar acesso no Firestore.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Falha de rede ao salvar acesso no Firestore.',
+      );
     } finally {
       setSavingId(null);
     }
@@ -262,23 +242,13 @@ export function AccessControlModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await fetch(`/api/admin/accesses/${encodeURIComponent(rec.id)}`, {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
-      });
-      const data = (await res.json()) as { deleted?: string; error?: string };
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Não foi possível excluir o acesso.');
-        return;
-      }
+      await deleteSectorAccess(authToken, rec.id);
       setRecords((prev) => prev.filter((r) => r.id !== rec.id));
       setConfirmDeleteId(null);
       setFeedbackMsg(`Acesso ${rec.displayName} (${rec.username}) excluído.`);
       onAccessesChanged?.();
-    } catch {
-      setErrorMsg('Falha de rede ao excluir acesso.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha de rede ao excluir acesso.');
     } finally {
       setDeletingId(null);
     }
@@ -299,39 +269,24 @@ export function AccessControlModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await fetch('/api/admin/accesses', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          username: cleanUser,
-          displayName: cleanName,
-          role: newRole,
-          sector: newRole === 'producao' ? newSector : ROLE_META[newRole].sector,
-          password: cleanPass || undefined,
-          active: true,
-        }),
+      const created = await saveSectorAccess(authToken, {
+        username: cleanUser,
+        displayName: cleanName,
+        role: newRole,
+        sector: newRole === 'producao' ? newSector : ROLE_META[newRole].sector,
+        password: cleanPass || undefined,
+        active: true,
       });
-      const data = (await res.json()) as {
-        access?: SectorAccessRecord;
-        error?: string;
-      };
-      if (!res.ok || !data.access) {
-        setErrorMsg(data.error || 'Falha ao cadastrar novo acesso.');
-        return;
-      }
 
       setNewDisplayName('');
       setNewUsername('');
       setNewPassword('');
       setShowAddForm(false);
-      setFeedbackMsg(`Novo acesso ${data.access.displayName} (${data.access.username}) salvo no Firestore.`);
+      setFeedbackMsg(`Novo acesso ${created.displayName} (${created.username}) salvo no Firestore.`);
       await loadAccesses();
       onAccessesChanged?.();
-    } catch {
-      setErrorMsg('Falha de rede ao cadastrar acesso.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha de rede ao cadastrar acesso.');
     } finally {
       setCreating(false);
     }
@@ -342,26 +297,15 @@ export function AccessControlModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await fetch('/api/admin/accesses/seed', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
-      });
-      const data = (await res.json()) as {
-        accesses?: SectorAccessRecord[];
-        error?: string;
-      };
-      if (!res.ok || !Array.isArray(data.accesses)) {
-        setErrorMsg(data.error || 'Falha ao restaurar equipe padrão.');
-        return;
-      }
-      setRecords(data.accesses);
-      hydrateDrafts(data.accesses);
+      const list = await seedDefaultSectorAccesses(authToken);
+      setRecords(list);
+      hydrateDrafts(list);
       setFeedbackMsg('Equipe padrão PCP, Gerência e Setor de Tampos sincronizada.');
       onAccessesChanged?.();
-    } catch {
-      setErrorMsg('Falha de rede ao restaurar equipe padrão.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Falha de rede ao restaurar equipe padrão.',
+      );
     } finally {
       setSeeding(false);
     }

@@ -206,27 +206,55 @@ function timingSafeEqualsText(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const PBKDF2_ITERATIONS = 100000;
+
 function hashPassword(plain: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
-  return `scrypt$${salt}$${derived}`;
+  const derived = crypto
+    .pbkdf2Sync(plain, salt, PBKDF2_ITERATIONS, 32, 'sha256')
+    .toString('hex');
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${salt}$${derived}`;
 }
 
 function verifyPassword(plain: string, storedHash: string): boolean {
-  if (!storedHash || !storedHash.startsWith('scrypt$')) return false;
-  const parts = storedHash.split('$');
-  if (parts.length !== 3) return false;
-  const salt = parts[1];
-  const expectedHex = parts[2];
-  if (!salt || !expectedHex) return false;
-  try {
-    const derived = crypto.scryptSync(plain, salt, 64);
-    const expected = Buffer.from(expectedHex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
-  } catch {
-    return false;
+  if (!storedHash) return false;
+
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const salt = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations < 10000 || !salt || !expectedHex) {
+      return false;
+    }
+    try {
+      const derived = crypto.pbkdf2Sync(plain, salt, iterations, 32, 'sha256');
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
   }
+
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const salt = parts[1];
+    const expectedHex = parts[2];
+    if (!salt || !expectedHex) return false;
+    try {
+      const derived = crypto.scryptSync(plain, salt, 64);
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 function encryptPasswordPreview(plain: string): string {
@@ -665,6 +693,18 @@ async function createServer() {
         recordFailedAttempt(rateKey);
         res.status(401).json({ error: 'Usuário/setor ou senha inválidos.' });
         return;
+      }
+
+      // Transparently upgrade legacy scrypt hashes to PBKDF2-SHA256 for GitHub Pages compatibility
+      if (matchedDoc.passwordHash.startsWith('scrypt$')) {
+        try {
+          await updateDoc(doc(db, 'sector_accesses', matchedDoc.usernameSlug), {
+            passwordHash: hashPassword(password),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (upgradeErr) {
+          console.warn('[Auth] Non-blocking hash upgrade warning:', upgradeErr);
+        }
       }
 
       clearFailedAttempts(rateKey);
