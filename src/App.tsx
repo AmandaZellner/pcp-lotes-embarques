@@ -712,6 +712,7 @@ function WorkspaceShell() {
                 teamVacations={pcpData.teamVacations}
                 productRoutings={pcpData.productRoutings}
                 canManageCalendar={false}
+                onOpenCalendarModal={() => setCalendarModalOpen(true)}
                 loading={pcpData.loadingData}
               />
             ) : (
@@ -756,6 +757,7 @@ function WorkspaceShell() {
                   onBulkSaveSpecialDeadlines={pcpData.bulkSaveSpecialDeadlines}
                   onDeleteSpecialDeadline={pcpData.deleteSpecialDeadline}
                   onGoToImport={handleGoToImport}
+                  onOpenCalendarModal={() => setCalendarModalOpen(true)}
                 />
               )}
 
@@ -976,20 +978,18 @@ function WorkspaceShell() {
         />
       )}
 
-      {/* Calendário Fabril & Férias da Equipe (Exclusivo Admin PCP) */}
-      {permissions.canManageCalendar && (
-        <CalendarVacationModal
-          open={calendarModalOpen}
-          onClose={() => setCalendarModalOpen(false)}
-          canManage={permissions.canManageCalendar}
-          calendarExceptions={pcpData.calendarExceptions}
-          teamVacations={pcpData.teamVacations}
-          onSaveException={pcpData.saveCalendarException}
-          onDeleteException={pcpData.deleteCalendarException}
-          onSaveTeamVacation={pcpData.saveTeamVacation}
-          onDeleteTeamVacation={pcpData.deleteTeamVacation}
-        />
-      )}
+      {/* Calendário Fabril & Férias da Equipe (Edição exclusiva PCP · Somente leitura para Líderes e Gerência) */}
+      <CalendarVacationModal
+        open={calendarModalOpen}
+        onClose={() => setCalendarModalOpen(false)}
+        canManage={permissions.canManageCalendar}
+        calendarExceptions={pcpData.calendarExceptions}
+        teamVacations={pcpData.teamVacations}
+        onSaveException={pcpData.saveCalendarException}
+        onDeleteException={pcpData.deleteCalendarException}
+        onSaveTeamVacation={pcpData.saveTeamVacation}
+        onDeleteTeamVacation={pcpData.deleteTeamVacation}
+      />
     </div>
   );
 }

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  CalendarDays,
   CalendarPlus,
   Check,
   Database,
@@ -29,6 +31,7 @@ import type {
 } from '../../types/pcp';
 import {
   BATCH_STATUS_LABELS,
+  CALENDAR_SCOPE_LABELS,
   DEFAULT_PCP_GOAL_SETTINGS,
   SPECIAL_DEADLINE_CATEGORIES,
 } from '../../types/pcp';
@@ -44,7 +47,9 @@ import {
   formatDecimal,
   formatInt,
   formatSpecialWeekLabel,
+  getActiveVacationsInRange,
   getItemMovementStatus,
+  getMonthDateBounds,
   getPrimaryOrderNumber,
   getSecondaryInternalOrder,
   suggestLineWindows,
@@ -83,6 +88,7 @@ interface Props {
   onBulkSaveSpecialDeadlines: (inputs: SpecialDeadlineInput[]) => Promise<void>;
   onDeleteSpecialDeadline: (id: string) => Promise<void>;
   onGoToImport: () => void;
+  onOpenCalendarModal?: () => void;
 }
 
 const DEFAULT_PCP_DATE = '2027-01-19';
@@ -259,6 +265,7 @@ export function BatchScheduleModule({
   onBulkSaveSpecialDeadlines,
   onDeleteSpecialDeadline,
   onGoToImport,
+  onOpenCalendarModal,
 }: Props) {
   const [search, setSearch] = useState('');
   const [exerciseFilter, setExerciseFilter] = useState<string>('ALL');
@@ -316,6 +323,24 @@ export function BatchScheduleModule({
     () => buildCalendarWeightMap(calendarExceptions, { teamVacations }),
     [calendarExceptions, teamVacations],
   );
+
+  const currentMonthVacationAlert = useMemo(() => {
+    const today = todayISO();
+    const [yStr, mStr] = today.split('-');
+    const y = Number(yStr) || 2026;
+    const mIdx = (Number(mStr) || 1) - 1;
+    const bounds = getMonthDateBounds(y, mIdx);
+    const summary = getActiveVacationsInRange(
+      bounds.startISO,
+      bounds.endISO,
+      teamVacations || [],
+      calendarExceptions,
+    );
+    return {
+      monthLabel: `${mStr}/${yStr}`,
+      summary,
+    };
+  }, [teamVacations, calendarExceptions]);
 
   const batchByCode = useMemo(() => {
     const map = new Map<string, { batch: ProductionBatch; metrics: ComputedBatchMetrics }>();
@@ -1035,6 +1060,62 @@ export function BatchScheduleModule({
           </div>
         )}
       </div>
+
+      {/* Reduced Capacity / Team Vacations Alert Strip (visible whenever vacations are active in the current month) */}
+      {(currentMonthVacationAlert.summary.individualCount > 0 ||
+        currentMonthVacationAlert.summary.collectiveOrSectorCount > 0) && (
+        <div className="no-print bg-amber-50/70 border border-amber-200 rounded-md px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            {currentMonthVacationAlert.summary.individualCount > 0 ? (
+              <span
+                className="font-medium text-amber-950"
+                title={currentMonthVacationAlert.summary.overlapping
+                  .map(
+                    (v) =>
+                      `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                  )
+                  .join(' | ')}
+              >
+                Capacidade reduzida ({currentMonthVacationAlert.monthLabel}):{' '}
+                <strong>{currentMonthVacationAlert.summary.reducedCapacityHeadline}</strong>
+              </span>
+            ) : (
+              <span
+                className="font-medium text-amber-950"
+                title={currentMonthVacationAlert.summary.overlapping
+                  .map(
+                    (v) =>
+                      `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                  )
+                  .join(' | ')}
+              >
+                Férias coletivas / setor em {currentMonthVacationAlert.monthLabel}:{' '}
+                <strong>
+                  {currentMonthVacationAlert.summary.overlapping
+                    .slice(0, 2)
+                    .map(
+                      (v) =>
+                        `${v.employeeName} (${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                    )
+                    .join(' · ')}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          {onOpenCalendarModal && (
+            <button
+              type="button"
+              onClick={onOpenCalendarModal}
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900 hover:text-amber-950 underline underline-offset-2 cursor-pointer whitespace-nowrap"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              {canManage ? 'Gerenciar Calendário & Férias' : 'Ver Calendário & Férias'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Clean Single-Row 5-Column Compact Batch List */}
       <div className="no-print">

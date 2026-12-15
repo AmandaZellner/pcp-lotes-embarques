@@ -135,7 +135,7 @@ service cloud.firestore {
       data.type in ['feriado', 'ponte', 'ferias_coletivas', 'troca_feriado', 'meio_turno'] &&
       data.workdayWeight is number && (data.workdayWeight == 0 || data.workdayWeight == 0.5 || data.workdayWeight == 1) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-      (!('scope' in data) || data.scope in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado']) &&
+      (!('scope' in data) || data.scope in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'preparacao', 'usinagem', 'expedicao', 'almoxarifado']) &&
       isOptionalDateStr(data.swappedWithDate) &&
       data.notes is string && data.notes.size() <= 300 &&
       data.tenantId == 'pcp_francobachot' &&
@@ -156,7 +156,7 @@ service cloud.firestore {
       ]) &&
       data.kind in ['coletiva', 'setor', 'individual'] &&
       data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120 &&
-      data.sector in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado'] &&
+      data.sector in ['fabrica_geral', 'marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'preparacao', 'usinagem', 'expedicao', 'almoxarifado'] &&
       isValidDateStr(data.startDate) &&
       isValidDateStr(data.endDate) &&
       data.notes is string && data.notes.size() <= 300 &&

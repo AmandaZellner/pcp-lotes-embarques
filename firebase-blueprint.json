@@ -200,7 +200,7 @@
         },
         "scope": {
           "type": "string",
-          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "expedicao", "almoxarifado"],
+          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "preparacao", "usinagem", "expedicao", "almoxarifado"],
           "description": "Whether the exception applies to the whole factory or a specific sector"
         },
         "swappedWithDate": {
@@ -608,7 +608,7 @@
         },
         "sector": {
           "type": "string",
-          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "expedicao", "almoxarifado"],
+          "enum": ["fabrica_geral", "marcenaria", "tampos", "montagem", "pintura", "tapecaria", "preparacao", "usinagem", "expedicao", "almoxarifado"],
           "description": "Sector or factory-wide scope"
         },
         "startDate": {

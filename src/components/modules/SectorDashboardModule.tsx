@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   CalendarDays,
   Factory,
   Filter,
@@ -919,15 +920,19 @@ export function SectorDashboardModule({
             )}
           </div>
 
-          {/* PCP-only quick button to manage Holidays & Team Vacations */}
-          {canManageCalendar && onOpenCalendarModal && (
+          {/* Calendar & Vacations button (Full CRUD for PCP, Read-Only for Leaders/Management) */}
+          {onOpenCalendarModal && (
             <button
               type="button"
               onClick={onOpenCalendarModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                canManageCalendar
+                  ? 'text-white bg-blue-700 hover:bg-blue-800'
+                  : 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
+              }`}
             >
               <CalendarDays className="w-3.5 h-3.5" />
-              Calendário &amp; Férias
+              {canManageCalendar ? 'Calendário & Férias' : 'Ver Calendário & Férias'}
             </button>
           )}
         </div>
@@ -1083,36 +1088,55 @@ export function SectorDashboardModule({
           </div>
 
           <div className="flex items-center gap-1.5 border-l border-slate-200 pl-4">
-            <Users className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-            <span className="text-slate-600">Férias no período:</span>
-            {periodVacations.totalCount === 0 ? (
-              <span className="font-medium text-emerald-700">Equipe completa (0 em férias)</span>
+            {periodVacations.individualCount > 0 ? (
+              <>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span
+                  className="font-medium text-amber-900"
+                  title={periodVacations.overlapping
+                    .map(
+                      (v) =>
+                        `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                    )
+                    .join(' | ')}
+                >
+                  Capacidade reduzida: {periodVacations.reducedCapacityHeadline}
+                </span>
+              </>
             ) : (
-              <span
-                className="font-medium text-amber-800"
-                title={periodVacations.overlapping
-                  .map(
-                    (v) =>
-                      `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
-                  )
-                  .join(' | ')}
-              >
-                <span className="font-mono tabular-nums font-semibold">
-                  {periodVacations.totalCount}
-                </span>{' '}
-                {periodVacations.totalCount === 1 ? 'registro' : 'registros'} (
-                {periodVacations.overlapping
-                  .slice(0, 2)
-                  .map(
-                    (v) =>
-                      `${v.employeeName} ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)}`,
-                  )
-                  .join(', ')}
-                {periodVacations.overlapping.length > 2
-                  ? ` +${periodVacations.overlapping.length - 2}`
-                  : ''}
-                )
-              </span>
+              <>
+                <Users className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span className="text-slate-600">Férias no período:</span>
+                {periodVacations.totalCount === 0 ? (
+                  <span className="font-medium text-emerald-700">Equipe completa (0 em férias)</span>
+                ) : (
+                  <span
+                    className="font-medium text-amber-800"
+                    title={periodVacations.overlapping
+                      .map(
+                        (v) =>
+                          `${v.employeeName} (${CALENDAR_SCOPE_LABELS[v.sector]} · ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)})`,
+                      )
+                      .join(' | ')}
+                  >
+                    <span className="font-mono tabular-nums font-semibold">
+                      {periodVacations.totalCount}
+                    </span>{' '}
+                    {periodVacations.totalCount === 1 ? 'parada' : 'paradas'} (
+                    {periodVacations.overlapping
+                      .slice(0, 2)
+                      .map(
+                        (v) =>
+                          `${v.employeeName} ${formatBRShortDate(v.startDate)}–${formatBRShortDate(v.endDate)}`,
+                      )
+                      .join(', ')}
+                    {periodVacations.overlapping.length > 2
+                      ? ` +${periodVacations.overlapping.length - 2}`
+                      : ''}
+                    )
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>

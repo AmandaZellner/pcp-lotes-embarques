@@ -25,7 +25,11 @@ export type CalendarExceptionType =
   | 'troca_feriado'
   | 'meio_turno';
 
-export type CalendarScope = 'fabrica_geral' | ProductionSector;
+export type CalendarScope =
+  | 'fabrica_geral'
+  | ProductionSector
+  | 'preparacao'
+  | 'usinagem';
 
 export type TeamVacationKind = 'coletiva' | 'setor' | 'individual';
 
@@ -240,14 +244,41 @@ export interface TeamVacationRecord {
 
 export const CALENDAR_SCOPE_LABELS: Record<CalendarScope, string> = {
   fabrica_geral: 'Fábrica Geral',
-  tampos: 'Tampos',
   marcenaria: 'Marcenaria',
+  tampos: 'Tampos',
   montagem: 'Montagem',
-  pintura: 'Pintura',
+  pintura: 'Pintura / Lustração',
   tapecaria: 'Tapeçaria',
-  almoxarifado: 'Almoxarifado',
+  preparacao: 'Preparação',
+  usinagem: 'Usinagem',
   expedicao: 'Expedição',
+  almoxarifado: 'Almoxarifado',
 };
+
+export const CALENDAR_SCOPE_OPTIONS: CalendarScope[] = [
+  'fabrica_geral',
+  'marcenaria',
+  'tampos',
+  'montagem',
+  'pintura',
+  'tapecaria',
+  'preparacao',
+  'usinagem',
+  'expedicao',
+  'almoxarifado',
+];
+
+export const INDIVIDUAL_VACATION_SECTORS: Exclude<CalendarScope, 'fabrica_geral'>[] = [
+  'marcenaria',
+  'tampos',
+  'montagem',
+  'pintura',
+  'tapecaria',
+  'preparacao',
+  'usinagem',
+  'expedicao',
+  'almoxarifado',
+];
 
 export interface BatchItem {
   id: string; // sanitized ISN Item Lote

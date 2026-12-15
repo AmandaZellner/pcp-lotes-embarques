@@ -1156,9 +1156,18 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
               ? input.workdayWeight
               : 1;
 
+      const normalizedEndDate =
+        (input.type === 'ferias_coletivas' ||
+          input.type === 'feriado' ||
+          input.type === 'ponte') &&
+        input.endDate &&
+        input.endDate > input.date
+          ? input.endDate
+          : '';
+
       const baseFields = {
         date: input.date,
-        endDate: input.type === 'ferias_coletivas' ? input.endDate : '',
+        endDate: normalizedEndDate,
         type: input.type,
         workdayWeight: weight,
         title: truncateStr(input.title, 120),
