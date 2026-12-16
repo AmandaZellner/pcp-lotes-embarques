@@ -587,9 +587,15 @@ export function SectorDashboardModule({
     [periodBounds, teamVacations, calendarExceptions, sector],
   );
 
-  // Real-time workforce status (nominal roster + active vs total headcount + preventive 15-day upcoming vacations alert)
+  // Real-time workforce status (nominal roster + active vs total headcount on refDateISO + preventive 15-day upcoming vacations alert)
   const workforceStatus = useMemo(() => {
-    const sectorRoster = sectorEmployees.filter((emp) => emp.sector === sector);
+    const evalDate = refDateISO || today;
+    const isRefToday = evalDate === today;
+
+    const sectorRoster = sectorEmployees
+      .filter((emp) => emp.sector === sector)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
     const roleByNormName = new Map<string, string>();
     for (const emp of sectorRoster) {
       const key = normalizeEmployeeKey(emp.name);
@@ -603,29 +609,32 @@ export function SectorDashboardModule({
         ? sectorRoster.length
         : Math.max(0, Math.round(Number(sectorHeadcounts?.[sector]) || 0));
 
-    const collectiveStopToday =
-      calendarExceptions.some(
-        (ex) =>
-          ex.type === 'ferias_coletivas' &&
-          (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sector) &&
-          ex.date <= today &&
-          (ex.endDate || ex.date) >= today,
-      ) ||
-      teamVacations.some(
-        (v) =>
-          v.kind !== 'individual' &&
-          (v.sector === 'fabrica_geral' || v.sector === sector) &&
-          v.startDate <= today &&
-          v.endDate >= today,
-      );
+    const collectiveExToday = calendarExceptions.find(
+      (ex) =>
+        ex.type === 'ferias_coletivas' &&
+        (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sector) &&
+        ex.date <= evalDate &&
+        (ex.endDate || ex.date) >= evalDate,
+    );
+    const collectiveVacToday = teamVacations.find(
+      (v) =>
+        v.kind !== 'individual' &&
+        (v.sector === 'fabrica_geral' || v.sector === sector) &&
+        v.startDate <= evalDate &&
+        v.endDate >= evalDate,
+    );
+    const collectiveStopToday = Boolean(collectiveExToday || collectiveVacToday);
+    const collectiveEndISO =
+      collectiveVacToday?.endDate ||
+      (collectiveExToday ? collectiveExToday.endDate || collectiveExToday.date : null);
 
     const activeTodayMap = new Map<string, TeamVacationRecord>();
     for (const v of teamVacations) {
       if (
         v.kind === 'individual' &&
         v.sector === sector &&
-        v.startDate <= today &&
-        v.endDate >= today
+        v.startDate <= evalDate &&
+        v.endDate >= evalDate
       ) {
         const key = normalizeEmployeeKey(v.employeeName) || v.id;
         if (!activeTodayMap.has(key)) activeTodayMap.set(key, v);
@@ -636,6 +645,42 @@ export function SectorDashboardModule({
       roleTitle: roleByNormName.get(normalizeEmployeeKey(v.employeeName)) ?? '',
     }));
 
+    // Build nominal roster chips (registered employees + any ad-hoc vacation record active on evalDate)
+    const matchedVacKeys = new Set<string>();
+    const rosterChips: Array<{
+      id: string;
+      name: string;
+      roleTitle: string;
+      onVacation: boolean;
+      vacationEndISO: string | null;
+      isCollective: boolean;
+    }> = sectorRoster.map((emp) => {
+      const normKey = normalizeEmployeeKey(emp.name);
+      const activeVac = activeTodayMap.get(normKey);
+      if (activeVac) matchedVacKeys.add(normKey);
+      const onVacation = collectiveStopToday || Boolean(activeVac);
+      return {
+        id: emp.id,
+        name: emp.name,
+        roleTitle: emp.roleTitle.trim(),
+        onVacation,
+        vacationEndISO: activeVac?.endDate ?? (collectiveStopToday ? collectiveEndISO : null),
+        isCollective: collectiveStopToday && !activeVac,
+      };
+    });
+
+    for (const [normKey, vac] of activeTodayMap.entries()) {
+      if (matchedVacKeys.has(normKey)) continue;
+      rosterChips.push({
+        id: `vac_${vac.id}`,
+        name: vac.employeeName,
+        roleTitle: '',
+        onVacation: true,
+        vacationEndISO: vac.endDate,
+        isCollective: false,
+      });
+    }
+
     const onVacationNow = collectiveStopToday
       ? totalHeadcount > 0
         ? totalHeadcount
@@ -643,9 +688,9 @@ export function SectorDashboardModule({
       : activeIndividualToday.length;
     const activeNow = totalHeadcount > 0 ? Math.max(0, totalHeadcount - onVacationNow) : 0;
 
-    // Upcoming vacations starting in the next 15 calendar days (tomorrow through today + 15d)
-    const tomorrowISO = addDaysISO(today, 1);
-    const horizonISO = addDaysISO(today, 15);
+    // Upcoming vacations starting in the next 15 calendar days (evalDate + 1 through evalDate + 15d)
+    const tomorrowISO = addDaysISO(evalDate, 1);
+    const horizonISO = addDaysISO(evalDate, 15);
 
     const upcomingIndividuals = teamVacations
       .filter(
@@ -727,16 +772,19 @@ export function SectorDashboardModule({
     }
 
     return {
+      evalDate,
+      isRefToday,
       totalHeadcount,
       collectiveStopToday,
       activeIndividualToday,
+      rosterChips,
       onVacationNow,
       activeNow,
       hasUpcomingAlert: Boolean(preventiveHeadline),
       preventiveHeadline,
       preventiveDetails,
     };
-  }, [sectorEmployees, sectorHeadcounts, sector, calendarExceptions, teamVacations, today]);
+  }, [sectorEmployees, sectorHeadcounts, sector, calendarExceptions, teamVacations, today, refDateISO]);
 
   // Aggregate daily production logs within periodBounds (across ALL projectedItems so production logged inside this period counts even if the batch ships next month)
   const dailyProductionMap = useMemo(() => {
@@ -1107,99 +1155,151 @@ export function SectorDashboardModule({
       </div>
 
       {/* Prominent Executive Card: Mão de Obra Ativa & Alerta Preventivo de Férias (15 dias) */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-              workforceStatus.collectiveStopToday || workforceStatus.onVacationNow > 0
-                ? 'bg-amber-50 border border-amber-200 text-amber-700'
-                : 'bg-blue-50 border border-blue-200 text-blue-700'
-            }`}
-          >
-            <Users className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Mão de Obra Ativa — {sectorLabel}
-              </span>
-              {canManageCalendar && (onOpenHeadcountModal || onOpenCalendarModal) && (
-                <button
-                  type="button"
-                  onClick={onOpenHeadcountModal ?? onOpenCalendarModal}
-                  className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
-                >
-                  {workforceStatus.totalHeadcount > 0 ? 'Ajustar quadro' : 'Cadastrar quadro'}
-                </button>
-              )}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                workforceStatus.collectiveStopToday || workforceStatus.onVacationNow > 0
+                  ? 'bg-amber-50 border border-amber-200 text-amber-700'
+                  : 'bg-blue-50 border border-blue-200 text-blue-700'
+              }`}
+            >
+              <Users className="w-4.5 h-4.5" />
             </div>
-
-            {workforceStatus.totalHeadcount > 0 ? (
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <span className="font-mono tabular-nums text-xl font-bold text-slate-900">
-                  {workforceStatus.activeNow} / {workforceStatus.totalHeadcount} ativos
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Mão de Obra Ativa — {sectorLabel}
                 </span>
-                <span
-                  className={`text-xs font-semibold ${
-                    workforceStatus.onVacationNow > 0 ? 'text-amber-800' : 'text-emerald-700'
-                  }`}
-                >
-                  ·{' '}
-                  {workforceStatus.collectiveStopToday
-                    ? 'Setor em férias coletivas hoje'
-                    : workforceStatus.onVacationNow > 0
-                      ? `${workforceStatus.onVacationNow} em férias hoje`
-                      : '0 em férias hoje (equipe completa)'}
-                </span>
-              </div>
-            ) : (
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <span className="text-sm font-semibold text-slate-700">
-                  Quadro total ainda não informado pelo PCP
-                </span>
-                {workforceStatus.onVacationNow > 0 && (
-                  <span className="text-xs font-semibold text-amber-800">
-                    · {workforceStatus.onVacationNow} em férias hoje
-                  </span>
+                {canManageCalendar && (onOpenHeadcountModal || onOpenCalendarModal) && (
+                  <button
+                    type="button"
+                    onClick={onOpenHeadcountModal ?? onOpenCalendarModal}
+                    className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                  >
+                    {workforceStatus.totalHeadcount > 0 ? 'Ajustar quadro' : 'Cadastrar quadro'}
+                  </button>
                 )}
               </div>
-            )}
 
-            {workforceStatus.activeIndividualToday.length > 0 && (
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                Em férias hoje:{' '}
-                <span className="text-slate-700 font-medium">
-                  {workforceStatus.activeIndividualToday
-                    .map((v) =>
-                      v.roleTitle
-                        ? `${v.employeeName} (${v.roleTitle} · até ${formatBRShortDate(v.endDate)})`
-                        : `${v.employeeName} (até ${formatBRShortDate(v.endDate)})`,
-                    )
-                    .join(', ')}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Preventive 15-Day Upcoming Vacations Alert */}
-        {workforceStatus.hasUpcomingAlert ? (
-          <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-md flex items-start gap-2.5 lg:max-w-md shrink-0">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-amber-950 leading-snug">
-                {workforceStatus.preventiveHeadline}
-              </div>
-              {workforceStatus.preventiveDetails && (
-                <div className="text-[11px] text-amber-900 mt-0.5 leading-snug">
-                  {workforceStatus.preventiveDetails}
+              {workforceStatus.totalHeadcount > 0 ? (
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="font-mono tabular-nums text-xl font-bold text-slate-900">
+                    {workforceStatus.activeNow} / {workforceStatus.totalHeadcount} ativos
+                  </span>
+                  <span
+                    className={`text-xs font-semibold ${
+                      workforceStatus.onVacationNow > 0 ? 'text-amber-800' : 'text-emerald-700'
+                    }`}
+                  >
+                    ·{' '}
+                    {workforceStatus.collectiveStopToday
+                      ? workforceStatus.isRefToday
+                        ? 'Setor em férias coletivas hoje'
+                        : `Setor em férias coletivas em ${formatBRShortDate(workforceStatus.evalDate)}`
+                      : workforceStatus.onVacationNow > 0
+                        ? `${workforceStatus.onVacationNow} em férias ${
+                            workforceStatus.isRefToday
+                              ? 'hoje'
+                              : `em ${formatBRShortDate(workforceStatus.evalDate)}`
+                          }`
+                        : `0 em férias ${
+                            workforceStatus.isRefToday
+                              ? 'hoje'
+                              : `em ${formatBRShortDate(workforceStatus.evalDate)}`
+                          } (equipe completa)`}
+                  </span>
+                </div>
+              ) : (
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-sm font-semibold text-slate-700">
+                    Quadro total ainda não informado pelo PCP
+                  </span>
+                  {workforceStatus.onVacationNow > 0 && (
+                    <span className="text-xs font-semibold text-amber-800">
+                      · {workforceStatus.onVacationNow} em férias{' '}
+                      {workforceStatus.isRefToday
+                        ? 'hoje'
+                        : `em ${formatBRShortDate(workforceStatus.evalDate)}`}
+                    </span>
+                  )}
                 </div>
               )}
+
+              {workforceStatus.rosterChips.length === 0 &&
+                workforceStatus.activeIndividualToday.length > 0 && (
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Em férias:{' '}
+                    <span className="text-slate-700 font-medium">
+                      {workforceStatus.activeIndividualToday
+                        .map((v) =>
+                          v.roleTitle
+                            ? `${v.employeeName} (${v.roleTitle} · até ${formatBRShortDate(v.endDate)})`
+                            : `${v.employeeName} (até ${formatBRShortDate(v.endDate)})`,
+                        )
+                        .join(', ')}
+                    </span>
+                  </div>
+                )}
             </div>
           </div>
-        ) : (
-          <div className="px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-600 shrink-0">
-            Sem novas saídas de férias previstas nos próximos 15 dias.
+
+          {/* Preventive 15-Day Upcoming Vacations Alert */}
+          {workforceStatus.hasUpcomingAlert ? (
+            <div className="px-3.5 py-2 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-md flex items-start gap-2.5 lg:max-w-md shrink-0">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-amber-950 leading-snug">
+                  {workforceStatus.preventiveHeadline}
+                </div>
+                {workforceStatus.preventiveDetails && (
+                  <div className="text-[11px] text-amber-900 mt-0.5 leading-snug">
+                    {workforceStatus.preventiveDetails}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-600 shrink-0">
+              Sem novas saídas de férias previstas nos próximos 15 dias.
+            </div>
+          )}
+        </div>
+
+        {/* Compact Nominal Team Chips */}
+        {workforceStatus.rosterChips.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+            {workforceStatus.rosterChips.map((member) => (
+              <span
+                key={member.id}
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] leading-tight ${
+                  member.onVacation
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-emerald-50/50 border-emerald-200/80 text-slate-800'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    member.onVacation ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-medium">{member.name}</span>
+                {member.roleTitle && (
+                  <span className={member.onVacation ? 'text-amber-800/80' : 'text-slate-500'}>
+                    · {member.roleTitle}
+                  </span>
+                )}
+                {member.onVacation && (
+                  <span className="font-semibold text-amber-800">
+                    {member.vacationEndISO
+                      ? `(Em férias até ${formatBRShortDate(member.vacationEndISO)})`
+                      : '(Em férias)'}
+                  </span>
+                )}
+              </span>
+            ))}
           </div>
         )}
       </div>
