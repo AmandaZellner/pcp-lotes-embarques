@@ -78,8 +78,8 @@ import {
 } from '../../utils/pdfReports';
 import {
   cleanOptionalDisplay,
-  extractLaminadoAp,
-  extractRevestimento,
+  resolveItemLaminadoAp,
+  resolveItemRevestimento,
 } from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
 import { RevestimentoTag } from '../RevestimentoTag';
@@ -606,12 +606,8 @@ export function SectorOperationsModule({
       const realizedUps = Math.round(item.upTotal * realizedRatio * 10) / 10;
 
       const overdue = computeOverdueInfo(deadlineInfo.factoryDeadlineDate, isCompletedInSector, today);
-      const resolvedLaminadoAp =
-        item.laminadoAp ||
-        extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
-      const resolvedRevestimento =
-        item.revestimento ||
-        extractRevestimento(item.descricao, '', item.opcionais, [item.observacoes]);
+      const resolvedLaminadoAp = resolveItemLaminadoAp(item);
+      const resolvedRevestimento = resolveItemRevestimento(item);
 
       const activeOcc = opState?.occurrence?.active ? opState.occurrence : null;
 

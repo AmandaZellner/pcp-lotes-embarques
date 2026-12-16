@@ -2113,6 +2113,10 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
             observacoes: truncateStr(row.observacoes, 1000),
             descricaoPintura: truncateStr(row.descricaoPintura, 200),
             opcionais: truncateStr(row.opcionais, 300),
+            opcionalDescricao: truncateStr(
+              row.opcionalDescricao || existing?.opcionalDescricao || '',
+              600,
+            ),
             laminadoAp: truncateStr(
               row.laminadoAp && row.laminadoAp !== LAMINADO_AP_ESPECIAL_FALLBACK
                 ? row.laminadoAp
@@ -2120,9 +2124,12 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
               80,
             ),
             revestimento: truncateStr(
-              row.revestimento || existing?.revestimento || '',
+              existing?.revestimentoManual && existing?.revestimento
+                ? existing.revestimento
+                : row.revestimento || existing?.revestimento || '',
               240,
             ),
+            revestimentoManual: Boolean(existing?.revestimentoManual && existing?.revestimento),
             statusPlanilha: truncateStr(row.statusPlanilha || existing?.statusPlanilha || '', 80),
             isAnticipated: resolvedIsAnticipated,
             isCancelled: resolvedIsCancelled,
@@ -2153,7 +2160,9 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
             ...updatePayload,
             linha: truncateStr(row.linha, 100),
             laminadoAp: truncateStr(row.laminadoAp || '', 80),
+            opcionalDescricao: truncateStr(row.opcionalDescricao || '', 600),
             revestimento: truncateStr(row.revestimento || '', 240),
+            revestimentoManual: false,
             statusPlanilha: truncateStr(row.statusPlanilha || '', 80),
             isAnticipated: Boolean(row.isAnticipated),
             isCancelled: Boolean(row.isCancelled),
@@ -2566,9 +2575,11 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const updateItemRevestimento = useCallback(
     async (itemId: string, revestimento: string) => {
       if (!uid || realRole !== 'admin_pcp') return;
+      const cleanVal = truncateStr(revestimento, 240);
       try {
         await updateDoc(doc(db, 'batch_items', itemId), {
-          revestimento: truncateStr(revestimento, 240),
+          revestimento: cleanVal,
+          revestimentoManual: cleanVal.length > 0,
           updatedBy: uid,
           updatedAt: serverTimestamp(),
         });

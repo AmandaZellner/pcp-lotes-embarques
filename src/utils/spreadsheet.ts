@@ -33,6 +33,7 @@ export interface ParsedSpreadsheetRow {
   observacoes: string;
   descricaoPintura: string;
   opcionais: string;
+  opcionalDescricao: string;
   laminadoAp: string;
   revestimento: string;
   statusPlanilha: string;
@@ -151,6 +152,11 @@ const HEADER_ALIASES: Record<string, string[]> = {
     'OPCIONAISDESCRICAO',
     'OPCIONALDESC',
     'DESCOPCIONAL',
+    'OPCDESCRICAO',
+    'DESCRICAODOOPCIONAL',
+    'DESCRICAODOSOPCIONAIS',
+    'OPCIONALDESCRI',
+    'OPCIONAISDESC',
   ],
   complemento: [
     'COMPLEMENTO',
@@ -544,13 +550,62 @@ function balanceStrayEdgeParens(text: string): string {
 }
 
 const REVESTIMENTO_GENERIC_PREFIX_RE =
-  /^\(+\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|ESTOFAMENTO|ESTOFADO)[^)]*\)\s*/i;
+  /^\(+\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|CORANO|ESTOFAMENTO|ESTOFADO)[^()]*\)+\s*/i;
 
-const REVESTIMENTO_BLOCK_RE = /\bREVESTIMENTO\b/;
+const REVESTIMENTO_BLOCK_RE = /\bREVEST(?:IMENTO|\.?)\b/;
 const FABRIC_FALLBACK_BLOCK_RE =
-  /\b(?:COURVIN|CORINO|PEVECRON|TECID[OA]|LINHO|VELUDO|SUEDE|BOUCLE|CHENILLE|ACQUABLOCK|FACT[OA]|COURO\s+ECOLOGICO|COURO\s+NATURAL)\b/;
+  /\b(?:COURVIN|CORINO|CORANO|PEVECRON|TECID[OA]|LINHO|VELUDO|SUEDE|BOUCLE|CHENILLE|ACQUABLOCK|FACT[OA]|FACTTO|COURO|SINTETICO|VINIL|TELA|NAPA|JACQUARD|SARJA|LONA|MICROFIBRA|CAMURCA|TRAMA|POLIESTER|ALGODAO|ESTOFAMENTO|ESTOFADO|CIPATEX|KARSTEN|DONATELLI|PARANATEX|QUAKER|FIAMA|KRONOS)\b/;
 const NON_UPHOLSTERY_BLOCK_RE =
-  /\b(?:LAMINADO\s*A\.?P\.?|ESTRUTURA\s+TUBULAR|PINTURA|VERNIZ|SAPATA|RODIZIO|TAMPO|BORDA|MDF|COMPENSADO)\b/;
+  /\b(?:LAMINADO\s*A\.?P\.?|ESTRUTURA\s+TUBULAR|SAPATA|RODIZIO|COMPENSADO|MDF|VIDRO|MARMORE|GRANITO|FITA\s+DE\s+BORDA)\b/;
+
+function stripBalancedLeadingGenericGroup(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('(')) return trimmed;
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '(') depth++;
+    else if (trimmed[i] === ')') {
+      depth--;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx === -1) return trimmed;
+  const leadingGroup = trimmed.slice(0, endIdx + 1);
+  const rest = trimmed.slice(endIdx + 1).trim();
+  if (!rest) return trimmed;
+  const normLead = normalizeAsciiUpper(leadingGroup);
+  if (
+    /\b(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|CORANO|ESTOFAMENTO|ESTOFADO)\b/.test(normLead) &&
+    (/\b(?:GENERICO|GERAL|PADRAO|STD|ASSENTO|ENCOSTO|ESTOFAMENTO|ESTOFADO)\b/.test(normLead) ||
+      normLead.replace(/[^A-Z0-9]/g, '') === 'REVESTIMENTO' ||
+      normLead.replace(/[^A-Z0-9]/g, '') === 'TECIDO')
+  ) {
+    return rest;
+  }
+  return trimmed;
+}
+
+function isPureGenericRevestimentoHeader(block: string): boolean {
+  const unwrapped = unwrapOuterBalancedParens(block);
+  const norm = normalizeAsciiUpper(unwrapped)
+    .replace(/[()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+  if (!/\b(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|CORANO|ESTOFAMENTO|ESTOFADO)\b/.test(norm)) {
+    return false;
+  }
+  // If it already contains a dotted ERP code (e.g. 0004.002.1011) or concrete fabric separator after generic tag, it's NOT just a header
+  if (/\d{2,6}\.\d{2,6}/.test(norm)) return false;
+  // Pure generic label such as "REVESTIMENTO GENERICO / GERAL", "REVESTIMENTO", "REVESTIMENTO ASSENTO / ENCOSTO"
+  return /^(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|CORANO|ESTOFAMENTO|ESTOFADO)(?:\s*[/\-–—:]?\s*(?:GENERICO|GERAL|PADRAO|STD|ASSENTO|ENCOSTO|INTERNO|EXTERNO|CLIENTE|PROPRIO|ESPECIAL))*$/.test(
+    norm,
+  );
+}
 
 function cleanRevestimentoBlock(block: string): string {
   let content = String(block || '')
@@ -562,12 +617,17 @@ function cleanRevestimentoBlock(block: string): string {
   content = unwrapOuterBalancedParens(content);
 
   // Strip one or more leading generic parenthetical prefixes such as:
-  // "(REVESTIMENTO GENERICO / GERAL)" or "((REVESTIMENTO GENERICO / GERAL))"
+  // "(REVESTIMENTO GENERICO / GERAL)" or "((REVESTIMENTO GENERICO / GERAL))" or nested "(REVESTIMENTO GENERICO (GERAL))"
   let safety = 0;
-  while (safety < 4) {
+  while (safety < 5) {
     safety++;
+    const strippedBalanced = stripBalancedLeadingGenericGroup(content);
+    if (strippedBalanced !== content) {
+      content = strippedBalanced.trim();
+      continue;
+    }
     const strippedDouble = content.replace(
-      /^\(\(\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|ESTOFAMENTO|ESTOFADO)[^)]*\)\)\s*/i,
+      /^\(\(\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|CORANO|ESTOFAMENTO|ESTOFADO)[^()]*\)\)\s*/i,
       '',
     );
     if (strippedDouble !== content) {
@@ -601,6 +661,7 @@ function cleanRevestimentoBlock(block: string): string {
     !normOut ||
     normOut === 'GENERICO' ||
     normOut === 'GERAL' ||
+    normOut === 'REVESTIMENTO' ||
     normOut === 'REVESTIMENTO GENERICO / GERAL' ||
     normOut === 'REVESTIMENTO GENERICO'
   ) {
@@ -610,30 +671,73 @@ function cleanRevestimentoBlock(block: string): string {
   return truncateStr(content, 240);
 }
 
-function extractRevestimentoFromSource(source: string): string {
-  if (!source.trim()) return '';
-  const blocks = splitOptionalBlocks(source);
-
-  const explicitRevBlocks = blocks.filter((b) => REVESTIMENTO_BLOCK_RE.test(normalizeAsciiUpper(b)));
-  const candidateBlocks =
-    explicitRevBlocks.length > 0
-      ? explicitRevBlocks
-      : blocks.filter((b) => {
-          const u = normalizeAsciiUpper(b);
-          if (NON_UPHOLSTERY_BLOCK_RE.test(u) && !REVESTIMENTO_BLOCK_RE.test(u)) {
-            return false;
-          }
-          return FABRIC_FALLBACK_BLOCK_RE.test(u);
-        });
-
-  const cleaned: string[] = [];
-  for (const blk of candidateBlocks) {
-    const val = cleanRevestimentoBlock(blk);
-    if (val && !cleaned.some((c) => c.toUpperCase() === val.toUpperCase())) {
-      cleaned.push(val);
+function mergeGenericHeaderBlocks(blocks: string[]): string[] {
+  const merged: string[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const cur = blocks[i];
+    if (
+      isPureGenericRevestimentoHeader(cur) &&
+      i + 1 < blocks.length &&
+      !NON_UPHOLSTERY_BLOCK_RE.test(normalizeAsciiUpper(blocks[i + 1]))
+    ) {
+      merged.push(`${cur} ${blocks[i + 1]}`);
+      i++;
+    } else {
+      merged.push(cur);
     }
   }
-  return truncateStr(cleaned.join(' | '), 240);
+  return merged;
+}
+
+function extractRevestimentoFromSource(source: string): string {
+  const trimmed = String(source || '').trim();
+  if (!trimmed) return '';
+
+  // Re-join adjacent generic header + value blocks (e.g. "((REVESTIMENTO GENERICO / GERAL)) 0004.002.1011 - COURVIN ...")
+  const rawBlocks = splitOptionalBlocks(trimmed);
+  const blocks = mergeGenericHeaderBlocks(rawBlocks);
+
+  const explicitRevBlocks = blocks.filter((b) => REVESTIMENTO_BLOCK_RE.test(normalizeAsciiUpper(b)));
+  const cleanedExplicit: string[] = [];
+  for (const blk of explicitRevBlocks) {
+    const val = cleanRevestimentoBlock(blk);
+    if (val && !cleanedExplicit.some((c) => c.toUpperCase() === val.toUpperCase())) {
+      cleanedExplicit.push(val);
+    }
+  }
+  if (cleanedExplicit.length > 0) {
+    return truncateStr(cleanedExplicit.join(' | '), 240);
+  }
+
+  // Fallback: fabric/upholstery keyword blocks (e.g., COURVIN, CORINO, TECIDO, LINHO, VELUDO, COURO, etc.)
+  const fabricBlocks = blocks.filter((b) => {
+    const u = normalizeAsciiUpper(b);
+    const hasFabric = FABRIC_FALLBACK_BLOCK_RE.test(u);
+    if (!hasFabric) return false;
+    if (NON_UPHOLSTERY_BLOCK_RE.test(u) && !REVESTIMENTO_BLOCK_RE.test(u)) {
+      return false;
+    }
+    return true;
+  });
+
+  const cleanedFabric: string[] = [];
+  for (const blk of fabricBlocks) {
+    const val = cleanRevestimentoBlock(blk);
+    if (val && !cleanedFabric.some((c) => c.toUpperCase() === val.toUpperCase())) {
+      cleanedFabric.push(val);
+    }
+  }
+  if (cleanedFabric.length > 0) {
+    return truncateStr(cleanedFabric.join(' | '), 240);
+  }
+
+  // Last-resort whole-string fallback when REVESTIMENTO appears in malformed/unbalanced ERP strings
+  if (REVESTIMENTO_BLOCK_RE.test(normalizeAsciiUpper(trimmed))) {
+    const whole = cleanRevestimentoBlock(trimmed);
+    if (whole) return whole;
+  }
+
+  return '';
 }
 
 /**
@@ -671,6 +775,59 @@ export function extractRevestimento(
   }
 
   return '';
+}
+
+/**
+ * Resolves the clean Revestimento for an existing Firestore BatchItem:
+ * uses saved `item.revestimento` (cleaned if raw ERP prefixes were ever stored),
+ * or extracts automatically on-the-fly from `item.opcionalDescricao`, `item.opcionais`,
+ * `item.descricao`, and `item.observacoes` so existing Firestore records populate immediately.
+ */
+export function resolveItemRevestimento(
+  item: Pick<BatchItem, 'descricao' | 'opcionais' | 'observacoes'> & {
+    revestimento?: string;
+    opcionalDescricao?: string;
+  },
+): string {
+  const rawSaved = String(item.revestimento ?? '').trim();
+  if (rawSaved) {
+    // If raw ERP prefix was ever persisted, clean it transparently
+    if (rawSaved.startsWith('(') || /\bREVESTIMENTO\s+GEN[EÉ]RICO\b/i.test(rawSaved)) {
+      const cleaned = cleanRevestimentoBlock(rawSaved);
+      if (cleaned) return cleaned;
+    }
+    return rawSaved;
+  }
+
+  const rawMap = item as unknown as Record<string, unknown>;
+  const rawOptDesc =
+    item.opcionalDescricao ??
+    rawMap['opcional_descricao'] ??
+    rawMap['OPCIONAL DESCRIÇÃO'] ??
+    rawMap['OPCIONAL DESCRICAO'] ??
+    '';
+
+  return extractRevestimento(item.descricao, rawOptDesc, item.opcionais, [item.observacoes]);
+}
+
+/**
+ * Resolves Laminado AP for an existing Firestore BatchItem including `opcionalDescricao`.
+ */
+export function resolveItemLaminadoAp(
+  item: Pick<BatchItem, 'descricao' | 'opcionais' | 'observacoes'> & {
+    laminadoAp?: string;
+    opcionalDescricao?: string;
+  },
+): string {
+  if (item.laminadoAp) return item.laminadoAp;
+  const rawMap = item as unknown as Record<string, unknown>;
+  const rawOptDesc =
+    item.opcionalDescricao ??
+    rawMap['opcional_descricao'] ??
+    rawMap['OPCIONAL DESCRIÇÃO'] ??
+    rawMap['OPCIONAL DESCRICAO'] ??
+    '';
+  return extractLaminadoAp(item.descricao, rawOptDesc, item.opcionais, [item.observacoes]);
 }
 
 /**
@@ -910,7 +1067,52 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
     }
   }
 
-  // Also collect ALL secondary optional / obs / complement / laminado columns present in the sheet
+  // Fallback fuzzy detection for Column T ("OPCIONAL DESCRIÇÃO") regardless of accents, spacing, or punctuation
+  if (!colIndexMap.has('opcionalDescricao')) {
+    const fuzzyOptDescIdx = rawHeaderRow.findIndex((h, i) => {
+      if (i === colIndexMap.get('descricao') || i === colIndexMap.get('descricaoPintura')) {
+        return false;
+      }
+      const norm = normalizeHeader(h);
+      if (!norm) return false;
+      return (
+        (norm.includes('OPC') && norm.includes('DESC')) ||
+        (norm.includes('OPCIONAL') && i !== colIndexMap.get('opcionais'))
+      );
+    });
+    if (fuzzyOptDescIdx !== -1) {
+      colIndexMap.set('opcionalDescricao', fuzzyOptDescIdx);
+      detectedColumns.push(rawHeaderRow[fuzzyOptDescIdx]);
+    } else {
+      // Explicit Excel Column T (0-based index 19) fallback when header is blank/custom or contains optional/revestimento data
+      const EXCEL_COL_T_INDEX = 19;
+      const mappedCoreValues = new Set<number>();
+      for (const [k, v] of colIndexMap.entries()) {
+        if (k !== 'opcionalDescricao') mappedCoreValues.add(v);
+      }
+      const hasColTData = dataRows.slice(0, 60).some((r) => {
+        if (!Array.isArray(r) || r.length <= EXCEL_COL_T_INDEX) return false;
+        const cellNorm = normalizeAsciiUpper(String(r[EXCEL_COL_T_INDEX] ?? ''));
+        return (
+          cellNorm.includes('((') ||
+          REVESTIMENTO_BLOCK_RE.test(cellNorm) ||
+          FABRIC_FALLBACK_BLOCK_RE.test(cellNorm) ||
+          /\bLAMINADO\s*A\.?P\.?\b/.test(cellNorm)
+        );
+      });
+      if (
+        (hasColTData && !mappedCoreValues.has(EXCEL_COL_T_INDEX)) ||
+        (rawHeaderRow.length > EXCEL_COL_T_INDEX &&
+          !mappedCoreValues.has(EXCEL_COL_T_INDEX) &&
+          normalizeHeader(rawHeaderRow[EXCEL_COL_T_INDEX]).includes('OPC'))
+      ) {
+        colIndexMap.set('opcionalDescricao', EXCEL_COL_T_INDEX);
+        detectedColumns.push(rawHeaderRow[EXCEL_COL_T_INDEX] || 'Coluna T (OPCIONAL DESCRIÇÃO)');
+      }
+    }
+  }
+
+  // Also collect ALL secondary optional / obs / complement / laminado / revestimento columns present in the sheet
   // so none are missed even when the sheet has multiple columns (e.g. "OPCIONAL DESCRIÇÃO" + "OPCIONAL" + "OBS ITEM" + "COMPLEMENTO").
   const extraLaminateColIndices: number[] = [];
   const primaryOptDescIdx = colIndexMap.get('opcionalDescricao');
@@ -961,12 +1163,14 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
             : '',
     linhaHeader: colIndexMap.has('linha') ? rawHeaderRow[colIndexMap.get('linha')!] : '',
     opcionalDescricaoHeader: colIndexMap.has('opcionalDescricao')
-      ? rawHeaderRow[colIndexMap.get('opcionalDescricao')!]
-      : colIndexMap.has('laminadoCol')
-        ? rawHeaderRow[colIndexMap.get('laminadoCol')!]
-        : colIndexMap.has('complemento')
-          ? rawHeaderRow[colIndexMap.get('complemento')!]
-          : '',
+      ? rawHeaderRow[colIndexMap.get('opcionalDescricao')!] || 'Coluna T (OPCIONAL DESCRIÇÃO)'
+      : colIndexMap.has('revestimentoCol')
+        ? rawHeaderRow[colIndexMap.get('revestimentoCol')!]
+        : colIndexMap.has('laminadoCol')
+          ? rawHeaderRow[colIndexMap.get('laminadoCol')!]
+          : colIndexMap.has('complemento')
+            ? rawHeaderRow[colIndexMap.get('complemento')!]
+            : '',
   };
 
   const missingKeyColumns: string[] = [];
@@ -1105,6 +1309,10 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
       observacoes,
       descricaoPintura: truncateStr(getVal(rawRow, 'descricaoPintura'), 200),
       opcionais: truncateStr(getVal(rawRow, 'opcionais'), 300),
+      opcionalDescricao: truncateStr(
+        getTextVal(idx, rawRow, 'opcionalDescricao') || getVal(rawRow, 'opcionalDescricao'),
+        600,
+      ),
       laminadoAp: extractLaminadoAp(
         descricao,
         getTextVal(idx, rawRow, 'opcionalDescricao') || getVal(rawRow, 'opcionalDescricao'),
@@ -1381,8 +1589,9 @@ export function exportItemsToExcel(items: BatchItem[], filename: string): void {
       'DESCRIÇÃO': item.descricao,
       'DESCRIÇÃO PINTURA': item.descricaoPintura,
       'OPCIONAIS': item.opcionais,
-      'LAMINADO AP': item.laminadoAp || '',
-      'REVESTIMENTO': item.revestimento || '',
+      'OPCIONAL DESCRIÇÃO': item.opcionalDescricao || '',
+      'LAMINADO AP': resolveItemLaminadoAp(item),
+      'REVESTIMENTO': resolveItemRevestimento(item),
       'QUANTIDADE': item.quantidade,
       'UP TOTAL': item.upTotal,
       'VALOR TOTAL ITEM': item.valorTotalItem,

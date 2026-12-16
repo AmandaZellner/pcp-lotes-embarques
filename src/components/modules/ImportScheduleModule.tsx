@@ -41,9 +41,9 @@ import {
 import {
   downloadSampleScheduleWorkbook,
   exportItemsToExcel,
-  extractLaminadoAp,
-  extractRevestimento,
   parseGeneralScheduleFile,
+  resolveItemLaminadoAp,
+  resolveItemRevestimento,
   type ParsedSpreadsheetRow,
 } from '../../utils/spreadsheet';
 
@@ -251,6 +251,7 @@ export function ImportScheduleModule({
     let anticipatedCount = 0;
     let substitutionCount = 0;
     let cancelledCount = 0;
+    let revestimentoCount = 0;
     const newBatchCodesSet = new Set<string>();
 
     for (const r of uniqueSelected) {
@@ -261,6 +262,7 @@ export function ImportScheduleModule({
       if (r.isAnticipated) anticipatedCount++;
       if (r.replacesOrder) substitutionCount++;
       if (r.isCancelled) cancelledCount++;
+      if (r.revestimento) revestimentoCount++;
 
       const cleanCode = r.lote.trim();
       const normCode = cleanCode.toUpperCase();
@@ -286,6 +288,7 @@ export function ImportScheduleModule({
       anticipatedCount,
       substitutionCount,
       cancelledCount,
+      revestimentoCount,
     };
   }, [previewData, rowsToImport, existingIds, batchByCode, existingBatchIdSet]);
 
@@ -829,10 +832,15 @@ export function ImportScheduleModule({
                   </span>
                   {previewData.mappedColumns.opcionalDescricaoHeader && (
                     <span>
-                      Lam. AP:{' '}
+                      Lam. AP / Rev.:{' '}
                       <strong className="font-mono text-indigo-800">
                         {previewData.mappedColumns.opcionalDescricaoHeader}
                       </strong>
+                      {previewStats && previewStats.revestimentoCount > 0 && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-teal-50 border border-teal-300 text-teal-900 font-mono text-[10px] font-semibold">
+                          {formatInt(previewStats.revestimentoCount)} rev. extraídos
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -1309,14 +1317,8 @@ export function ImportScheduleModule({
                           .join(' · ') || '—'}
                       </div>
                       {(() => {
-                        const lamAp =
-                          item.laminadoAp ||
-                          extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
-                        const rev =
-                          item.revestimento ||
-                          extractRevestimento(item.descricao, '', item.opcionais, [
-                            item.observacoes,
-                          ]);
+                        const lamAp = resolveItemLaminadoAp(item);
+                        const rev = resolveItemRevestimento(item);
                         if (!lamAp && !rev) return null;
                         return (
                           <div className="mt-0.5 flex flex-wrap gap-1">

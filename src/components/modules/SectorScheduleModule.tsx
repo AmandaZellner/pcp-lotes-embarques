@@ -96,8 +96,8 @@ import {
 } from '../ShippingWeekCalendarButton';
 import {
   cleanOptionalDisplay,
-  extractLaminadoAp,
-  extractRevestimento,
+  resolveItemLaminadoAp,
+  resolveItemRevestimento,
 } from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
 import { RevestimentoTag } from '../RevestimentoTag';
@@ -768,12 +768,8 @@ export function SectorScheduleModule({
         item.etapaE,
       ]);
 
-      const resolvedLaminadoAp =
-        item.laminadoAp ||
-        extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
-      const resolvedRevestimento =
-        item.revestimento ||
-        extractRevestimento(item.descricao, '', item.opcionais, [item.observacoes]);
+      const resolvedLaminadoAp = resolveItemLaminadoAp(item);
+      const resolvedRevestimento = resolveItemRevestimento(item);
 
       entries.push({
         key: item.id,

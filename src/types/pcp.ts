@@ -463,8 +463,10 @@ export interface BatchItem {
   observacoes: string;
   descricaoPintura: string;
   opcionais: string;
+  opcionalDescricao?: string;
   laminadoAp?: string;
   revestimento?: string;
+  revestimentoManual?: boolean;
   statusPlanilha?: string;
   isAnticipated?: boolean;
   isCancelled?: boolean;
