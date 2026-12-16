@@ -2063,6 +2063,50 @@ export function getFabricationShortLabel(value: FabricationType | string | undef
   return FABRICATION_SHORT_LABELS[norm];
 }
 
+/**
+ * Returns true strictly when an item is classified as "Terceirizado Total"
+ * (e.g. TERC TOTAL, TERCEIRIZADA, Compra Pronta, Serviço Externo Integral).
+ * Items with partial outsourcing (MISTA / Terc. Parcial) or internal stages
+ * return false so sectors like Usinagem continue receiving them normally.
+ */
+export function isTotallyOutsourcedItem(
+  item: Pick<
+    BatchItem,
+    'tipoFabricacao' | 'observacoes' | 'statusPlanilha' | 'especiais' | 'badges'
+  >,
+): boolean {
+  const fabNorm = normalizeFabricationType(item.tipoFabricacao);
+  if (fabNorm === 'TERCEIRIZADA') return true;
+
+  const combined = [
+    item.tipoFabricacao,
+    item.observacoes,
+    item.statusPlanilha,
+    item.especiais,
+    ...(item.badges ?? []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[._\-/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+  if (!combined) return false;
+
+  if (
+    /\bTERC(?:EIRIZAD[OA]|EIRIZACAO)?\s+TOTAL\b/.test(combined) ||
+    /\bCOMPRA\s+PRONTA\b/.test(combined) ||
+    /\bSERVICO\s+EXTERNO\s+INTEGRAL\b/.test(combined)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Production Routing Engine (ETAPA A, B, C, D -> Standardized Sectors)
 // ---------------------------------------------------------------------------

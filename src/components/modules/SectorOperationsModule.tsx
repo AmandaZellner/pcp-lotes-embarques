@@ -8,10 +8,12 @@ import {
   ChevronRight,
   ClipboardEdit,
   Clock,
+  Download,
   Flame,
   Layers,
   PackageCheck,
   PackageX,
+  Printer,
   RefreshCw,
   Search,
   X,
@@ -58,6 +60,7 @@ import {
   getSecondaryInternalOrder,
   hasTapecariaInRouting,
   isBatchItemCompleted,
+  isTotallyOutsourcedItem,
   normalizeProductRoutingKey,
   parseISODate,
   parseRoutingStages,
@@ -66,6 +69,13 @@ import {
   type ComputedBatchMetrics,
   type PriorityWave,
 } from '../../utils/pcpEngine';
+import {
+  downloadSectorSchedulePdf,
+  openSectorSchedulePrintWindow,
+  type SectorScheduleBlockData,
+  type SectorScheduleReportData,
+  type SectorScheduleRowData,
+} from '../../utils/pdfReports';
 import { cleanOptionalDisplay, extractLaminadoAp } from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
 import {
@@ -91,7 +101,8 @@ type QuickStatusFilter =
 const SECTOR_HINTS: Record<string, string> = {
   tampos: 'Fabricação de tampos, bordas, colagem e acabamentos planos',
   marcenaria: 'Corte, usinagem, caixas e estruturas de madeira',
-  usinagem: 'Usinagem CNC, furação, fresagem e preparação de componentes',
+  usinagem:
+    'Usinagem CNC, furação, fresagem e preparação de componentes · Todos os itens programados (exceto Terceirizado Total)',
   preparacao: 'Preparação de peças, pré-acabamento e abastecimento produtivo',
   serraria_corte: 'Corte de chapas, painéis e peças brutas',
   lixacao: 'Lixação fina e preparação de superfícies',
@@ -109,6 +120,7 @@ function matchesExtendedSectorRouting(
   sector: OperationalSectorKey,
 ): boolean {
   const canon = canonicalizeSectorKey(sector) || sector;
+  if (canon === 'usinagem') return !isTotallyOutsourcedItem(item);
   const rawText = [
     item.etapaA,
     item.etapaB,
@@ -124,7 +136,6 @@ function matchesExtendedSectorRouting(
     .toLowerCase();
 
   if (!rawText) return false;
-  if (canon === 'usinagem') return /usinag|cnc/.test(rawText);
   if (canon === 'preparacao') return /prepar/.test(rawText);
   if (canon === 'serraria_corte') return /serrar|\bcorte\b/.test(rawText);
   if (canon === 'lixacao') return /lixa/.test(rawText);
@@ -287,6 +298,12 @@ function resolveInitialSectorStatus(
   const stored = item.sectorOperations?.[sector]?.status;
   if (stored) return normalizeSectorOpStatus(stored, sector);
 
+  // Independent portfolio sector (Usinagem): status is tracked strictly in sectorOperations.usinagem
+  // and must never inherit completion/status from other sectors' routing stages.
+  if ((canonicalizeSectorKey(sector) || sector) === 'usinagem') {
+    return 'na_fila';
+  }
+
   const progressMap = item.stageProgress ?? {};
   if (matchingStages.length > 0) {
     const statuses = matchingStages.map((st) => progressMap[st.key] ?? 'pendente');
@@ -395,6 +412,7 @@ export function SectorOperationsModule({
   } | null>(null);
 
   const userPickedWeekRef = useRef(false);
+  const sectorCanon = canonicalizeSectorKey(sector) || sector;
   const statusOptions = useMemo(() => getSectorStatusOptions(sector), [sector]);
 
   const weightMap = useMemo(
@@ -484,7 +502,14 @@ export function SectorOperationsModule({
         }
       }
 
-      const matchingStages = routingStages.filter((st) => st.sector === sector);
+      const isUsinagemSector = sectorCanon === 'usinagem';
+      if (isUsinagemSector && isTotallyOutsourcedItem(item)) {
+        continue;
+      }
+
+      const matchingStages = isUsinagemSector
+        ? []
+        : routingStages.filter((st) => st.sector === sector);
       const hasTapecaria = hasTapecariaInRouting(routingStages, [
         item.etapaA,
         item.etapaB,
@@ -496,8 +521,11 @@ export function SectorOperationsModule({
       const fallbackTapecaria = sector === 'tapecaria' && hasTapecaria && matchingStages.length === 0;
       const fallbackExpedicao = sector === 'expedicao' && routingStages.length === 0;
       const matchedExtended =
-        matchingStages.length === 0 && matchesExtendedSectorRouting(item, routingStages, sector);
+        !isUsinagemSector &&
+        matchingStages.length === 0 &&
+        matchesExtendedSectorRouting(item, routingStages, sector);
       if (
+        !isUsinagemSector &&
         matchingStages.length === 0 &&
         !fallbackTapecaria &&
         !fallbackExpedicao &&
@@ -513,6 +541,10 @@ export function SectorOperationsModule({
           .map((st) => `Etapa ${st.etapa} · ${st.subAssembly || PRODUCTION_SECTOR_LABELS[st.sector]}`)
           .join(' + ');
         proximoSetor = getNextStageLabel(routingStages, matchingStages[matchingStages.length - 1]);
+      } else if (isUsinagemSector) {
+        subConjuntoInstrucao = 'Usinagem / Preparação de Peças';
+        const firstStage = routingStages[0];
+        proximoSetor = firstStage ? PRODUCTION_SECTOR_LABELS[firstStage.sector] : 'Próxima Etapa';
       } else if (fallbackTapecaria) {
         subConjuntoInstrucao = 'Tapeçaria / Estofamento';
         proximoSetor = 'Expedição';
@@ -637,10 +669,9 @@ export function SectorOperationsModule({
     }
 
     return list;
-  }, [batchItems, specialDeadlines, batchByCode, weightMap, routingByProductKey, sector, today]);
+  }, [batchItems, specialDeadlines, batchByCode, weightMap, routingByProductKey, sector, sectorCanon, today]);
 
   // Real-time inter-sector pendencies assigned to THIS sector (canonicalized match)
-  const sectorCanon = canonicalizeSectorKey(sector) || sector;
   const incomingPendencies = useMemo(
     () =>
       interSectorRequests.filter(
@@ -1043,6 +1074,145 @@ export function SectorOperationsModule({
     SECTOR_HINTS[sectorCanon] ??
     `Operação diária do setor ${sectorLabel} · apontamentos e ocorrências`;
 
+  const buildSectorReportData = (): SectorScheduleReportData => {
+    const filterParts: string[] = [`Setor: ${sectorLabel}`, selectedWeekLabel];
+    if (batchFilter !== 'ALL') {
+      filterParts.push(`Lote ${batchFilter}`);
+    }
+    if (statusFilter !== 'ALL') {
+      filterParts.push(`Filtro: ${statusFilter}`);
+    }
+    if (search.trim()) {
+      filterParts.push(`Busca: "${search.trim()}"`);
+    }
+
+    let totalItems = 0;
+    let totalPieces = 0;
+    let totalUps = 0;
+    let priorityCount = 0;
+    let tapecariaCount = 0;
+
+    const reportBlocks: SectorScheduleBlockData[] = blocks
+      .filter((b) => b.rows.length > 0)
+      .map((b) => {
+        for (const r of b.rows) {
+          totalItems++;
+          totalPieces += r.quantidade;
+          totalUps += r.upTotal;
+          if (r.hasTapecaria) tapecariaCount++;
+          if (r.hasTapecaria || r.isTurboOrEarly) priorityCount++;
+        }
+        return {
+          id: b.id,
+          title: b.title,
+          subtitle: b.subtitle,
+          totalItems: b.rows.length,
+          totalPiecesLabel: formatInt(b.totalPieces),
+          totalUpsLabel: formatDecimal(b.totalUps, 1),
+          isOverdueBlock: b.isOverdueBlock,
+          rows: b.rows.map((r, idx): SectorScheduleRowData => {
+            const tags: string[] = [];
+            if (b.isOverdueBlock) tags.push(r.overdueLabel.toUpperCase());
+            if (r.isAnticipated) tags.push('ANTECIPADO');
+            if (r.isSubstitution) {
+              tags.push(
+                r.replacesOrder
+                  ? `SUBSTITUIÇÃO (ex-pedido ${r.replacesOrder})`
+                  : 'SUBSTITUIÇÃO',
+              );
+            }
+            if (r.isTerceirizadoZeallBatch) tags.push('TERC. ZEALL');
+            if (r.hasTapecaria) tags.push('TAPEÇARIA');
+            if (r.isTurboOrEarly && !r.isAnticipated && !r.isSubstitution) tags.push('TURBO');
+            if (r.pesCode) tags.push(r.pesCode);
+
+            const specParts: string[] = [];
+            if (r.pintura) specParts.push(`Pintura: ${r.pintura}`);
+            if (r.laminadoAp) specParts.push(`Laminado AP: ${r.laminadoAp}`);
+            if (r.opcionais) specParts.push(`Opc: ${r.opcionais}`);
+
+            return {
+              orderLabel: String(idx + 1).padStart(2, '0'),
+              pedido: r.pedido,
+              internalPedido: r.internalPedido,
+              tags,
+              lote: r.batchCode,
+              produto: r.produto,
+              descricao: r.descricao,
+              especificacao: specParts.join(' · ') || 'Padrão de fábrica',
+              pintura: r.pintura,
+              laminadoAp: r.laminadoAp,
+              opcionais: r.opcionais,
+              pesCode: r.pesCode,
+              subConjuntoInstrucao: r.subConjuntoInstrucao,
+              proximoSetor: r.proximoSetor,
+              observacoes: r.observacoes,
+              uf: r.uf,
+              isRedespacho: r.isRedespacho,
+              shipDate: formatBRDate(r.effectiveShipDate),
+              qtyLabel: formatInt(r.quantidade),
+              statusLabel: SECTOR_OPERATION_STATUS_LABELS[r.opStatus],
+              isCompletedInSector: r.isCompletedInSector,
+            };
+          }),
+        };
+      });
+
+    const isExpedicao = sectorCanon === 'expedicao';
+    const deadlineLimitLabel =
+      selectedWeekMonday !== 'ALL'
+        ? (() => {
+            const shipMon =
+              weekMode === 'shipping' ? selectedWeekMonday : addDaysISO(selectedWeekMonday, 7);
+            const dl = computeFactoryDeadline(shipMon, weightMap);
+            return `${getWeekdayShortPT(dl.factoryDeadlineDate)} ${formatBRDate(
+              dl.factoryDeadlineDate,
+            )} · ${dl.cutoffTime}`;
+          })()
+        : '1 sem. útil antes da entrega';
+
+    return {
+      sectorLabel,
+      sectorTitle: `PROGRAMAÇÃO OFICIAL PCP — ${sectorLabel.toUpperCase()}`,
+      sectorHint,
+      sectorSubtitle: `${sectorHint} · Meta da Semana: 100% dos itens listados (não deixar pendências)`,
+      referenceLabel:
+        batchFilter !== 'ALL' ? `Lote ${batchFilter} · ${selectedWeekLabel}` : selectedWeekLabel,
+      deadlineLimitLabel,
+      isExpedicao,
+      weekLabel: selectedWeekLabel,
+      periodLabel: deadlineLimitLabel,
+      factoryDeadlineBanner: `PRAZO DE CONCLUSÃO NO SETOR: ${deadlineLimitLabel} · Itens com Tapeçaria priorizados no topo · Alterações somente via PCP`,
+      issuedDate: formatBRDate(today),
+      filtersSummary: filterParts.join(' · '),
+      totalItemsLabel: formatInt(totalItems),
+      totalPiecesLabel: formatInt(totalPieces),
+      totalUpsLabel: formatDecimal(Math.round(totalUps * 10) / 10, 1),
+      priorityCountLabel: `${formatInt(priorityCount)} (${formatInt(tapecariaCount)} Tapeç.)`,
+      blocks: reportBlocks,
+    };
+  };
+
+  const handlePrintSectorReport = () => {
+    const reportData = buildSectorReportData();
+    const { opened } = openSectorSchedulePrintWindow(reportData);
+    if (!opened) {
+      downloadSectorSchedulePdf(reportData);
+      showToast('Pop-up bloqueado — PDF A4 paisagem baixado automaticamente.');
+    }
+  };
+
+  const handleDownloadSectorPdf = () => {
+    const reportData = buildSectorReportData();
+    downloadSectorSchedulePdf(reportData);
+    showToast(`PDF A4 paisagem gerado: Programação Oficial PCP — ${sectorLabel}.`);
+  };
+
+  const totalVisibleRows = useMemo(
+    () => blocks.reduce((acc, b) => acc + b.rows.length, 0),
+    [blocks],
+  );
+
   return (
     <div className="space-y-4">
       {/* Compact Header */}
@@ -1056,11 +1226,33 @@ export function SectorOperationsModule({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-500">
-          <Clock className="w-3.5 h-3.5 text-slate-400" />
-          <span className="font-medium text-slate-700">{selectedWeekLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">{formatBRDate(today)}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 mr-1">
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
+            <span className="font-medium text-slate-700">{selectedWeekLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{formatBRDate(today)}</span>
+          </div>
+          <button
+            type="button"
+            disabled={totalVisibleRows === 0}
+            onClick={handlePrintSectorReport}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={`Imprimir Programação Oficial PCP — ${sectorLabel} (A4 Paisagem)`}
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Imprimir
+          </button>
+          <button
+            type="button"
+            disabled={totalVisibleRows === 0}
+            onClick={handleDownloadSectorPdf}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={`Baixar PDF A4 Paisagem — Programação Oficial PCP — ${sectorLabel}`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            PDF (Paisagem)
+          </button>
         </div>
       </div>
 

@@ -2660,20 +2660,22 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
 
       const nextStageProgress: Record<string, StageStatus> = { ...(item.stageProgress ?? {}) };
       const mappedStageStatus = sectorOpStatusToStageStatus(nextOp.status);
+      let touchedRoutingStage = false;
       for (const st of stages) {
         if (st.sector === sector) {
           nextStageProgress[st.key] = mappedStageStatus;
+          touchedRoutingStage = true;
         }
       }
 
       const updatePayload: Record<string, unknown> = {
         sectorOperations: sanitizeFirestoreDoc(nextSectorOps as Record<string, unknown>),
-        stageProgress: nextStageProgress,
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       };
 
-      if (stages.length > 0) {
+      if (touchedRoutingStage && stages.length > 0) {
+        updatePayload.stageProgress = nextStageProgress;
         const allCompleted = stages.every(
           (st) => (nextStageProgress[st.key] ?? 'pendente') === 'concluido',
         );

@@ -26,8 +26,8 @@ import type {
   BatchSpecialDeadline,
   FactoryCalendarException,
   InterSectorRequest,
+  OperationalSectorKey,
   ProductionBatch,
-  ProductionSector,
   ProductRouting,
   QueueStatus,
   RoutingStage,
@@ -37,6 +37,7 @@ import type {
   StageStatus,
 } from '../../types/pcp';
 import {
+  canonicalizeSectorKey,
   getActiveItemOccurrences,
   getActiveMissingMaterialAlerts,
   getSectorDisplayName,
@@ -68,6 +69,7 @@ import {
   getSecondaryInternalOrder,
   hasTapecariaInRouting,
   isBatchItemCompleted,
+  isTotallyOutsourcedItem,
   nextStageStatus,
   normalizeFabricationType,
   normalizeProductRoutingKey,
@@ -101,6 +103,7 @@ import { InterSectorPendenciesPanel } from '../InterSectorPendenciesPanel';
 type SectorFilterOption =
   | 'ALL'
   | 'marcenaria'
+  | 'usinagem'
   | 'tampos'
   | 'montagem'
   | 'pintura'
@@ -122,6 +125,11 @@ const SECTOR_OPTIONS: Array<{
     key: 'marcenaria',
     label: 'Marcenaria',
     hint: 'Corte, usinagem, caixas e estruturas de madeira',
+  },
+  {
+    key: 'usinagem',
+    label: 'Usinagem',
+    hint: 'Usinagem CNC, furação, fresagem e preparação de componentes (todos os itens exceto Terceirizado Total)',
   },
   {
     key: 'tampos',
@@ -194,7 +202,7 @@ interface Props {
   ) => Promise<number>;
   onUpdateSectorStatus?: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     nextStatus: SectorOperationStatus,
     options?: {
       missingMaterialNote?: string;
@@ -204,7 +212,7 @@ interface Props {
   ) => Promise<void>;
   onCreateInterSectorRequest?: (
     item: BatchItem,
-    fromSector: ProductionSector,
+    fromSector: OperationalSectorKey,
     input: {
       toSector: string;
       missingDescription: string;
@@ -226,7 +234,7 @@ interface Props {
   ) => Promise<{ completed: boolean; fulfilledTotal: number }>;
   onLogSectorProduction?: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     input: {
       producedNow: number;
       reworkQty: number;
@@ -239,7 +247,7 @@ interface Props {
   ) => Promise<void>;
   onReportSectorOccurrence?: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     input: {
       reason: SectorOccurrenceReason;
       notes: string;
@@ -249,7 +257,7 @@ interface Props {
   ) => Promise<void>;
   onResolveSectorOccurrence?: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     userName: string,
     routingStages?: RoutingStage[],
   ) => Promise<void>;
@@ -393,6 +401,39 @@ function projectEntryForSector(
       overdueLabel: overdue.label,
       subConjuntoInstrucao: formatFullRoutingInstruction(entry.routingStages),
       proximoSetor: '',
+      especificacao: buildSpecificationText(entry, sector),
+    };
+  }
+
+  if (sector === 'usinagem') {
+    if (isTotallyOutsourcedItem(entry.item)) {
+      return null;
+    }
+    const sectorOp = entry.item.sectorOperations?.usinagem;
+    const sectorOpStatus: SectorOperationStatus = sectorOp?.status
+      ? normalizeSectorOpStatus(sectorOp.status, 'usinagem')
+      : 'na_fila';
+    const isCompletedInSector = isSectorOpCompleted(sectorOpStatus);
+    const sectorStatus: StageStatus = isCompletedInSector
+      ? 'concluido'
+      : sectorOpStatus === 'em_producao' || sectorOpStatus === 'aguardando_mp'
+        ? 'em_andamento'
+        : 'pendente';
+    const overdue = computeOverdueInfo(entry.factoryDeadlineDate, isCompletedInSector, today);
+    const firstStage = entry.routingStages[0];
+
+    return {
+      ...entry,
+      sectorStages: [],
+      sectorStatus,
+      sectorOp,
+      sectorOpStatus,
+      isCompletedInSector,
+      isOverdueInSector: overdue.isOverdue,
+      overdueDays: overdue.overdueDays,
+      overdueLabel: overdue.label,
+      subConjuntoInstrucao: 'Usinagem / Preparação de Peças',
+      proximoSetor: firstStage ? PRODUCTION_SECTOR_LABELS[firstStage.sector] : 'Próxima Etapa',
       especificacao: buildSpecificationText(entry, sector),
     };
   }
@@ -567,11 +608,11 @@ export function SectorScheduleModule({
   const [printFeedback, setPrintFeedback] = useState<string | null>(null);
   const [missingMpTarget, setMissingMpTarget] = useState<{
     entry: SectorProjectedEntry;
-    sector: ProductionSector;
+    sector: OperationalSectorKey;
   } | null>(null);
   const [reportingTarget, setReportingTarget] = useState<{
     itemId: string;
-    sector: ProductionSector;
+    sector: OperationalSectorKey;
     nextSectorHint: string;
     routingStages: RoutingStage[];
     initialTab: 'producao' | 'ocorrencia';
@@ -987,6 +1028,7 @@ export function SectorScheduleModule({
     const counts: Record<SectorFilterOption, number> = {
       ALL: 0,
       marcenaria: 0,
+      usinagem: 0,
       tampos: 0,
       montagem: 0,
       pintura: 0,
@@ -1304,7 +1346,7 @@ export function SectorScheduleModule({
 
   const handleSectorDetailedStatusChange = async (
     entry: SectorProjectedEntry,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     nextStatus: SectorOperationStatus,
   ) => {
     if (!canUpdateStatus || !onUpdateSectorStatus) return;
@@ -1870,7 +1912,9 @@ export function SectorScheduleModule({
             requests={
               selectedSector === 'ALL'
                 ? interSectorRequests
-                : interSectorRequests.filter((r) => r.toSector === selectedSector)
+                : interSectorRequests.filter(
+                    (r) => (canonicalizeSectorKey(r.toSector) || r.toSector) === selectedSector,
+                  )
             }
             title={
               selectedSector === 'ALL'

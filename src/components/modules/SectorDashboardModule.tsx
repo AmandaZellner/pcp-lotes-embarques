@@ -60,6 +60,7 @@ import {
   getMonthDateBounds,
   hasTapecariaInRouting,
   isBatchItemCompleted,
+  isTotallyOutsourcedItem,
   normalizeProductRoutingKey,
   parseISODate,
   parseRoutingStages,
@@ -101,6 +102,7 @@ function matchesExtendedSectorRouting(
   sector: OperationalSectorKey,
 ): boolean {
   const canon = canonicalizeSectorKey(sector) || sector;
+  if (canon === 'usinagem') return !isTotallyOutsourcedItem(item);
   const rawText = [
     item.etapaA,
     item.etapaB,
@@ -116,7 +118,6 @@ function matchesExtendedSectorRouting(
     .toLowerCase();
 
   if (!rawText) return false;
-  if (canon === 'usinagem') return /usinag|cnc/.test(rawText);
   if (canon === 'preparacao') return /prepar/.test(rawText);
   if (canon === 'serraria_corte') return /serrar|\bcorte\b/.test(rawText);
   if (canon === 'lixacao') return /lixa/.test(rawText);
@@ -387,7 +388,14 @@ export function SectorDashboardModule({
         }
       }
 
-      const matchingStages = routingStages.filter((st) => st.sector === sector);
+      const isUsinagemSector = (canonicalizeSectorKey(sector) || sector) === 'usinagem';
+      if (isUsinagemSector && isTotallyOutsourcedItem(item)) {
+        continue;
+      }
+
+      const matchingStages = isUsinagemSector
+        ? []
+        : routingStages.filter((st) => st.sector === sector);
       const hasTapecaria = hasTapecariaInRouting(routingStages, [
         item.etapaA,
         item.etapaB,
@@ -399,8 +407,11 @@ export function SectorDashboardModule({
       const fallbackTapecaria = sector === 'tapecaria' && hasTapecaria && matchingStages.length === 0;
       const fallbackExpedicao = sector === 'expedicao' && routingStages.length === 0;
       const matchedExtended =
-        matchingStages.length === 0 && matchesExtendedSectorRouting(item, routingStages, sector);
+        !isUsinagemSector &&
+        matchingStages.length === 0 &&
+        matchesExtendedSectorRouting(item, routingStages, sector);
       if (
+        !isUsinagemSector &&
         matchingStages.length === 0 &&
         !fallbackTapecaria &&
         !fallbackExpedicao &&
@@ -423,7 +434,13 @@ export function SectorDashboardModule({
       const stageAllDone =
         matchingStages.length > 0 &&
         matchingStages.every((st) => (item.stageProgress?.[st.key] ?? 'pendente') === 'concluido');
-      const opCompleted = opState ? isSectorOpCompleted(opState.status) : itemGloballyDone || stageAllDone;
+      const opCompleted = isUsinagemSector
+        ? opState
+          ? isSectorOpCompleted(opState.status)
+          : false
+        : opState
+          ? isSectorOpCompleted(opState.status)
+          : itemGloballyDone || stageAllDone;
 
       const rawProduced = Number(opState?.producedQty) || 0;
       const producedPieces =
