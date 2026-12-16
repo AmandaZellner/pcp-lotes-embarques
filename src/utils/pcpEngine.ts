@@ -14,7 +14,14 @@ import type {
   StageStatus,
   TeamVacationRecord,
 } from '../types/pcp';
-import { getCalendarScopeLabel, PRODUCTION_SECTOR_LABELS, sanitizeDocId } from '../types/pcp';
+import {
+  doesAbsenceOverlapRange,
+  getCalendarScopeLabel,
+  isCollectiveVacationKind,
+  isIndividualAbsenceKind,
+  PRODUCTION_SECTOR_LABELS,
+  sanitizeDocId,
+} from '../types/pcp';
 
 // ---------------------------------------------------------------------------
 // Timezone-safe ISO Date Utilities (local noon anchor prevents DST/UTC drift)
@@ -195,8 +202,8 @@ export function buildCalendarWeightMap(
   // Apply collective vacations and sector-wide stops registered in team_vacations
   if (options?.teamVacations && options.teamVacations.length > 0) {
     for (const vac of options.teamVacations) {
+      if (!isCollectiveVacationKind(vac.kind)) continue; // Individual leave/absence does not halt factory/sector workday
       if (!parseISODate(vac.startDate) || !parseISODate(vac.endDate)) continue;
-      if (vac.kind === 'individual') continue; // Individual leave does not halt factory/sector workday
       if (vac.kind === 'setor') {
         if (!targetSector || vac.sector !== targetSector) continue;
       } else if (vac.kind === 'coletiva') {
@@ -341,8 +348,8 @@ export function getActiveVacationsInRange(
   const overlapping: VacationPeriodSummary['overlapping'] = [];
 
   for (const v of teamVacations) {
-    if (!v.startDate || !v.endDate) continue;
-    if (v.startDate > endISO || v.endDate < startISO) continue;
+    if (!v.startDate) continue;
+    if (!doesAbsenceOverlapRange(v, startISO, endISO)) continue;
     if (sector && sector !== 'fabrica_geral' && v.sector !== 'fabrica_geral' && v.sector !== sector) {
       continue;
     }
@@ -390,14 +397,15 @@ export function getActiveVacationsInRange(
   }
 
   overlapping.sort((a, b) => a.startDate.localeCompare(b.startDate));
-  const individuals = overlapping.filter((o) => o.kind === 'individual');
+  const individuals = overlapping.filter((o) => isIndividualAbsenceKind(o.kind));
   const individualCount = individuals.length;
   const collectiveOrSectorCount = overlapping.length - individualCount;
 
   const sectorBuckets = new Map<CalendarScope, string[]>();
   for (const ind of individuals) {
     const list = sectorBuckets.get(ind.sector) ?? [];
-    list.push(`${ind.employeeName} (${formatBRShortDate(ind.startDate)}–${formatBRShortDate(ind.endDate)})`);
+    const endText = ind.endDate ? formatBRShortDate(ind.endDate) : 'Indet.';
+    list.push(`${ind.employeeName} (${formatBRShortDate(ind.startDate)}–${endText})`);
     sectorBuckets.set(ind.sector, list);
   }
 
@@ -407,8 +415,8 @@ export function getActiveVacationsInRange(
       const count = employees.length;
       const summaryText =
         count === 1
-          ? `1 funcionário de ${sectorLabel} em férias neste período`
-          : `${count} funcionários de ${sectorLabel} em férias neste período`;
+          ? `1 colaborador de ${sectorLabel} em férias/afastamento neste período`
+          : `${count} colaboradores de ${sectorLabel} em férias/afastamento neste período`;
       return {
         sector: sec,
         sectorLabel,
@@ -423,7 +431,7 @@ export function getActiveVacationsInRange(
     individualBySector.length === 1
       ? individualBySector[0].summaryText
       : individualBySector.length > 1
-        ? `${individualCount} funcionários em férias (${individualBySector
+        ? `${individualCount} colaboradores em férias/afastamento (${individualBySector
             .map((b) => `${b.count} ${b.sectorLabel}`)
             .join(', ')})`
         : '';

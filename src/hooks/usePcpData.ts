@@ -1388,10 +1388,18 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const saveTeamVacation = useCallback(
     async (input: TeamVacationInput) => {
       if (!uid || realRole !== 'admin_pcp') {
-        throw new Error('Somente perfis PCP podem cadastrar ou alterar férias da equipe.');
+        throw new Error('Somente perfis PCP podem cadastrar ou alterar férias e afastamentos.');
       }
       const startDate = input.startDate;
-      const endDate = input.endDate && input.endDate >= startDate ? input.endDate : startDate;
+      const isCollective = input.kind === 'coletiva' || input.kind === 'setor';
+      const rawEnd = (input.endDate ?? '').trim();
+      const endDate = rawEnd
+        ? rawEnd >= startDate
+          ? rawEnd
+          : startDate
+        : isCollective
+          ? startDate
+          : '';
       const docId = input.id
         ? sanitizeDocId(input.id)
         : sanitizeDocId(`vac_${input.kind}_${input.sector}_${startDate}_${Date.now().toString(36)}`);

@@ -12,7 +12,6 @@ import {
 } from 'recharts';
 import {
   AlertTriangle,
-  Building2,
   CalendarDays,
   CheckCircle2,
   ChevronDown,
@@ -22,7 +21,6 @@ import {
   Plus,
   Trash2,
   UserPlus,
-  UserRound,
   Users,
   X,
 } from 'lucide-react';
@@ -34,12 +32,18 @@ import type {
   ProductionBatch,
   SectorEmployee,
   SectorHeadcountMap,
+  TeamVacationKind,
   TeamVacationRecord,
 } from '../../types/pcp';
 import {
   getCalendarScopeLabel,
+  isAbsenceActiveOnDate,
+  isCollectiveVacationKind,
+  isIndividualAbsenceKind,
   isStandardCalendarScope,
   PRODUCTION_SECTORS,
+  TEAM_ABSENCE_KIND_LABELS,
+  TEAM_ABSENCE_SHORT_LABELS,
 } from '../../types/pcp';
 import { CalendarSectorSelect } from '../CalendarSectorSelect';
 import type {
@@ -161,7 +165,10 @@ export function FactoryCalendarModule({
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<CalendarExceptionInput>(EMPTY_EXCEPTION);
   const [vacModalOpen, setVacModalOpen] = useState(false);
-  const [vacLaunchMode, setVacLaunchMode] = useState<'collective_or_sector' | 'employee'>('employee');
+  const [vacCategory, setVacCategory] = useState<
+    'coletiva_setor' | 'individual' | 'atestado' | 'afastamento' | 'falta_justificada'
+  >('individual');
+  const [vacIndeterminate, setVacIndeterminate] = useState(false);
   const [vacForm, setVacForm] = useState<TeamVacationInput>(EMPTY_VACATION);
   const [empForm, setEmpForm] = useState<SectorEmployeeInput>(EMPTY_EMPLOYEE);
   const [rosterSectorFilter, setRosterSectorFilter] = useState<string>('ALL');
@@ -193,7 +200,7 @@ export function FactoryCalendarModule({
       if (emp.name.trim()) set.add(emp.name.trim());
     }
     for (const v of teamVacations) {
-      if (v.kind === 'individual' && v.employeeName.trim()) {
+      if (isIndividualAbsenceKind(v.kind) && v.employeeName.trim()) {
         set.add(v.employeeName.trim());
       }
     }
@@ -420,13 +427,19 @@ export function FactoryCalendarModule({
   };
 
   const openCreateVacation = () => {
-    setVacLaunchMode('employee');
+    setVacCategory('individual');
+    setVacIndeterminate(false);
     setVacForm({ ...EMPTY_VACATION, startDate: today, endDate: today });
     setVacModalOpen(true);
   };
 
   const openEditVacation = (vac: TeamVacationRecord) => {
-    setVacLaunchMode(vac.kind === 'individual' ? 'employee' : 'collective_or_sector');
+    setVacCategory(
+      isCollectiveVacationKind(vac.kind)
+        ? 'coletiva_setor'
+        : (vac.kind as 'individual' | 'atestado' | 'afastamento' | 'falta_justificada'),
+    );
+    setVacIndeterminate(isIndividualAbsenceKind(vac.kind) && !vac.endDate);
     setVacForm({
       id: vac.id,
       kind: vac.kind,
@@ -441,20 +454,24 @@ export function FactoryCalendarModule({
 
   const handleSaveVacation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vacForm.startDate || !vacForm.endDate || vacForm.endDate < vacForm.startDate) return;
+    const isIndividual = vacCategory !== 'coletiva_setor';
+    const isIndeterminate = isIndividual && vacIndeterminate;
+
+    if (!vacForm.startDate) return;
+    if (!isIndeterminate && (!vacForm.endDate || vacForm.endDate < vacForm.startDate)) return;
 
     const cleanSector = String(vacForm.sector || '').trim();
     if (!cleanSector) return;
 
-    const effectiveKind =
-      vacLaunchMode === 'employee'
-        ? 'individual'
-        : cleanSector === 'fabrica_geral'
+    const effectiveKind: TeamVacationKind =
+      vacCategory === 'coletiva_setor'
+        ? cleanSector === 'fabrica_geral'
           ? 'coletiva'
-          : 'setor';
+          : 'setor'
+        : vacCategory;
 
     const effectiveSector: CalendarScope =
-      vacLaunchMode === 'employee' && cleanSector === 'fabrica_geral'
+      isIndividual && cleanSector === 'fabrica_geral'
         ? 'tampos'
         : (cleanSector as CalendarScope);
 
@@ -475,6 +492,7 @@ export function FactoryCalendarModule({
         kind: effectiveKind,
         sector: effectiveSector,
         employeeName: effectiveName,
+        endDate: isIndeterminate ? '' : vacForm.endDate,
       });
       setVacModalOpen(false);
     } finally {
@@ -512,19 +530,17 @@ export function FactoryCalendarModule({
         ) ||
         teamVacations.some(
           (v) =>
-            v.kind !== 'individual' &&
+            isCollectiveVacationKind(v.kind) &&
             (v.sector === 'fabrica_geral' || v.sector === secKey) &&
-            v.startDate <= today &&
-            v.endDate >= today,
+            isAbsenceActiveOnDate(v, today),
         );
 
       const vacTodayByNormName = new Map<string, TeamVacationRecord>();
       for (const v of teamVacations) {
         if (
-          v.kind === 'individual' &&
+          isIndividualAbsenceKind(v.kind) &&
           v.sector === secKey &&
-          v.startDate <= today &&
-          v.endDate >= today
+          isAbsenceActiveOnDate(v, today)
         ) {
           const normKey = normalizeEmployeeKey(v.employeeName) || v.id;
           if (!vacTodayByNormName.has(normKey)) {
@@ -1068,15 +1084,15 @@ export function FactoryCalendarModule({
         )}
       </div>
 
-      {/* Section 4: Férias Coletivas & Férias da Equipe (team_vacations) */}
+      {/* Section 4: Férias Coletivas, Atestados & Afastamentos da Equipe (team_vacations) */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Calendário de Férias Coletivas &amp; Férias da Equipe
+              Férias Coletivas, Atestados &amp; Afastamentos da Equipe
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Férias coletivas ou por setor descontam automaticamente os dias úteis no motor PCP; férias individuais exibem alerta no Dashboard do Setor.
+              Férias coletivas/setoriais descontam dias úteis no motor PCP; férias individuais, atestados e afastamentos descontam automaticamente da Mão de Obra Ativa no Dashboard do Setor.
             </p>
           </div>
           {canManage && (
@@ -1086,7 +1102,7 @@ export function FactoryCalendarModule({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              Cadastrar Férias
+              Registrar Férias / Afastamento
             </button>
           )}
         </div>
@@ -1095,10 +1111,10 @@ export function FactoryCalendarModule({
           <div className="p-8 text-center space-y-2">
             <Users className="w-7 h-7 text-slate-400 mx-auto" />
             <div className="text-sm font-medium text-slate-800">
-              Nenhuma férias de equipe cadastrada
+              Nenhum registro de férias ou afastamento cadastrado
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Cadastre férias coletivas, paradas de setor ou férias individuais de colaboradores para acompanhamento em tempo real no Dashboard do Setor.
+              Cadastre férias coletivas, férias individuais, atestados médicos ou afastamentos INSS/licenças para atualização em tempo real no Dashboard do Setor.
             </p>
           </div>
         ) : (
@@ -1107,54 +1123,65 @@ export function FactoryCalendarModule({
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <th className="py-2.5 px-4 whitespace-nowrap">Período</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Modalidade</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Tipo</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Setor</th>
                   <th className="py-2.5 px-3">Colaborador / Equipe</th>
                   {canManage && <th className="py-2.5 px-4 text-right whitespace-nowrap">Ações</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {teamVacations.map((vac) => (
-                  <tr key={vac.id} className="hover:bg-slate-50/80">
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {formatBRDate(vac.startDate)} até {formatBRDate(vac.endDate)}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap font-medium text-slate-700">
-                      {vac.kind === 'coletiva'
-                        ? 'Férias Coletivas'
-                        : vac.kind === 'setor'
-                          ? 'Parada de Setor'
-                          : 'Individual'}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
-                      {getCalendarScopeLabel(vac.sector)}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-800">
-                      <div className="font-medium">{vac.employeeName}</div>
-                      {vac.notes && <div className="text-[11px] text-slate-500">{vac.notes}</div>}
-                    </td>
-                    {canManage && (
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openEditVacation(vac)}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
-                          title="Editar férias"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTeamVacation(vac.id)}
-                          className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer ml-1"
-                          title="Excluir férias"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                {teamVacations.map((vac) => {
+                  const kindTone =
+                    vac.kind === 'atestado' || vac.kind === 'afastamento'
+                      ? 'text-rose-700'
+                      : vac.kind === 'falta_justificada'
+                        ? 'text-orange-700'
+                        : 'text-slate-700';
+                  return (
+                    <tr key={vac.id} className="hover:bg-slate-50/80">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {formatBRDate(vac.startDate)} até{' '}
+                        {vac.endDate ? (
+                          formatBRDate(vac.endDate)
+                        ) : (
+                          <span className="font-sans font-semibold text-rose-700">
+                            Indeterminado
+                          </span>
+                        )}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className={`py-2.5 px-3 whitespace-nowrap font-medium ${kindTone}`}>
+                        {TEAM_ABSENCE_KIND_LABELS[vac.kind] ?? vac.kind}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
+                        {getCalendarScopeLabel(vac.sector)}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-800">
+                        <div className="font-medium">{vac.employeeName}</div>
+                        {vac.notes && <div className="text-[11px] text-slate-500">{vac.notes}</div>}
+                      </td>
+                      {canManage && (
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditVacation(vac)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
+                            title="Editar registro"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTeamVacation(vac.id)}
+                            className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer ml-1"
+                            title="Excluir registro"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1299,7 +1326,7 @@ export function FactoryCalendarModule({
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                 <th className="py-2.5 px-4">Setor</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Quadro Total</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Em Férias Hoje</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Férias / Afast. Hoje</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Mão de Obra Ativa Hoje</th>
               </tr>
             </thead>
@@ -1344,7 +1371,7 @@ export function FactoryCalendarModule({
                           <span className="text-amber-800 font-semibold">Férias coletivas</span>
                         ) : group.onVacCount > 0 ? (
                           <span className="text-amber-800 font-semibold">
-                            {group.onVacCount} em férias
+                            {group.onVacCount} ausente{group.onVacCount > 1 ? 's' : ''}
                           </span>
                         ) : (
                           <span className="text-slate-400">0</span>
@@ -1389,12 +1416,26 @@ export function FactoryCalendarModule({
                                   </div>
                                   <div className="flex items-center gap-2 shrink-0">
                                     {isOnVacation ? (
-                                      <span className="text-[11px] font-semibold text-amber-800">
+                                      <span
+                                        className={`text-[11px] font-semibold ${
+                                          activeVac &&
+                                          (activeVac.kind === 'atestado' ||
+                                            activeVac.kind === 'afastamento')
+                                            ? 'text-rose-700'
+                                            : activeVac?.kind === 'falta_justificada'
+                                              ? 'text-orange-700'
+                                              : 'text-amber-800'
+                                        }`}
+                                      >
                                         {group.collectiveStop
                                           ? 'Férias coletivas'
                                           : activeVac
-                                            ? `Em férias até ${formatBRShortDate(activeVac.endDate)}`
-                                            : 'Em férias'}
+                                            ? `${TEAM_ABSENCE_SHORT_LABELS[activeVac.kind]} ${
+                                                activeVac.endDate
+                                                  ? `até ${formatBRShortDate(activeVac.endDate)}`
+                                                  : '(Indeterminado)'
+                                              }`
+                                            : 'Ausente'}
                                       </span>
                                     ) : (
                                       <span className="text-[11px] font-medium text-emerald-700">
@@ -1644,13 +1685,15 @@ export function FactoryCalendarModule({
         </div>
       )}
 
-      {/* Create/Edit Team Vacation Modal (PCP Only) */}
+      {/* Create/Edit Team Vacation & Absence Modal (PCP Only) */}
       {vacModalOpen && canManage && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-lg max-w-lg w-full shadow-lg overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
-                {vacForm.id ? 'Editar Férias da Equipe' : 'Cadastrar Férias Coletivas / Equipe'}
+                {vacForm.id
+                  ? 'Editar Férias / Afastamento'
+                  : 'Registrar Férias, Atestado ou Afastamento'}
               </h3>
               <button
                 type="button"
@@ -1662,70 +1705,47 @@ export function FactoryCalendarModule({
             </div>
 
             <form onSubmit={handleSaveVacation} className="p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVacLaunchMode('collective_or_sector');
-                    setVacForm((prev) => ({
-                      ...prev,
-                      kind: prev.sector === 'fabrica_geral' ? 'coletiva' : 'setor',
-                    }));
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tipo de Registro *
+                </label>
+                <select
+                  value={vacCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as
+                      | 'coletiva_setor'
+                      | 'individual'
+                      | 'atestado'
+                      | 'afastamento'
+                      | 'falta_justificada';
+                    setVacCategory(nextCat);
+                    if (nextCat === 'coletiva_setor') {
+                      setVacIndeterminate(false);
+                      setVacForm((prev) => ({
+                        ...prev,
+                        kind: prev.sector === 'fabrica_geral' ? 'coletiva' : 'setor',
+                        endDate: prev.endDate || prev.startDate || today,
+                      }));
+                    } else {
+                      setVacForm((prev) => ({
+                        ...prev,
+                        kind: nextCat,
+                        sector: prev.sector === 'fabrica_geral' ? 'tampos' : prev.sector,
+                      }));
+                    }
                   }}
-                  className={`flex items-start gap-2 p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
-                    vacLaunchMode === 'collective_or_sector'
-                      ? 'bg-blue-50 border-blue-600'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
+                  aria-label="Tipo de registro de férias ou afastamento"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                 >
-                  <Building2
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      vacLaunchMode === 'collective_or_sector' ? 'text-blue-700' : 'text-slate-400'
-                    }`}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Coletivas / Por Setor
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Desconta dias úteis
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVacLaunchMode('employee');
-                    setVacForm((prev) => ({
-                      ...prev,
-                      kind: 'individual',
-                      sector: prev.sector === 'fabrica_geral' ? 'tampos' : prev.sector,
-                    }));
-                  }}
-                  className={`flex items-start gap-2 p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
-                    vacLaunchMode === 'employee'
-                      ? 'bg-blue-50 border-blue-600'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <UserRound
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      vacLaunchMode === 'employee' ? 'text-blue-700' : 'text-slate-400'
-                    }`}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Por Funcionário
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Alerta capacidade reduzida
-                    </div>
-                  </div>
-                </button>
+                  <option value="coletiva_setor">Férias Coletivas (Fábrica ou Setor)</option>
+                  <option value="individual">Férias Individuais</option>
+                  <option value="atestado">Atestado Médico</option>
+                  <option value="afastamento">Afastamento (INSS / Licença)</option>
+                  <option value="falta_justificada">Falta Justificada / Outra Ocorrência</option>
+                </select>
               </div>
 
-              {vacLaunchMode === 'employee' ? (
+              {vacCategory !== 'coletiva_setor' ? (
                 <>
                   {rosterSortedForVacation.length > 0 && (
                     <div>
@@ -1746,7 +1766,7 @@ export function FactoryCalendarModule({
                           if (!emp) return;
                           setVacForm((prev) => ({
                             ...prev,
-                            kind: 'individual',
+                            kind: vacCategory,
                             employeeName: emp.name,
                             sector: emp.sector,
                           }));
@@ -1798,7 +1818,7 @@ export function FactoryCalendarModule({
                       onChange={(nextSector) =>
                         setVacForm({
                           ...vacForm,
-                          kind: 'individual',
+                          kind: vacCategory,
                           sector: nextSector,
                         })
                       }
@@ -1867,15 +1887,39 @@ export function FactoryCalendarModule({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Data Fim *
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-xs font-medium text-slate-700">
+                      {vacCategory !== 'coletiva_setor' && vacIndeterminate
+                        ? 'Data Fim (Indet.)'
+                        : 'Data Fim *'}
+                    </label>
+                    {vacCategory !== 'coletiva_setor' && (
+                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={vacIndeterminate}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setVacIndeterminate(checked);
+                            setVacForm((prev) => ({
+                              ...prev,
+                              endDate: checked ? '' : prev.startDate || today,
+                            }));
+                          }}
+                          className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                        />
+                        Indeterminado
+                      </label>
+                    )}
+                  </div>
                   <input
                     type="date"
-                    required
-                    value={vacForm.endDate}
+                    required={!(vacCategory !== 'coletiva_setor' && vacIndeterminate)}
+                    disabled={vacCategory !== 'coletiva_setor' && vacIndeterminate}
+                    min={vacForm.startDate}
+                    value={vacIndeterminate ? '' : vacForm.endDate}
                     onChange={(e) => setVacForm({ ...vacForm, endDate: e.target.value })}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
               </div>
@@ -1889,7 +1933,7 @@ export function FactoryCalendarModule({
                   maxLength={300}
                   value={vacForm.notes}
                   onChange={(e) => setVacForm({ ...vacForm, notes: e.target.value })}
-                  placeholder="Detalhes sobre substituição ou retorno..."
+                  placeholder="Detalhes sobre atestado, perícia INSS, substituição ou retorno..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -1907,7 +1951,7 @@ export function FactoryCalendarModule({
                   disabled={saving}
                   className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
                 >
-                  {saving ? 'Salvando...' : 'Salvar Férias'}
+                  {saving ? 'Salvando...' : 'Salvar Registro'}
                 </button>
               </div>
             </form>

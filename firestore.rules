@@ -154,11 +154,11 @@ service cloud.firestore {
         'kind', 'employeeName', 'sector', 'startDate', 'endDate',
         'notes', 'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
       ]) &&
-      data.kind in ['coletiva', 'setor', 'individual'] &&
+      data.kind in ['coletiva', 'setor', 'individual', 'atestado', 'afastamento', 'falta_justificada'] &&
       data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120 &&
       data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 64 &&
       isValidDateStr(data.startDate) &&
-      isValidDateStr(data.endDate) &&
+      isOptionalDateStr(data.endDate) &&
       data.notes is string && data.notes.size() <= 300 &&
       data.tenantId == 'pcp_francobachot' &&
       data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&

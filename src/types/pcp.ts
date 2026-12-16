@@ -41,7 +41,60 @@ export type StandardCalendarScope =
 
 export type CalendarScope = StandardCalendarScope | (string & {});
 
-export type TeamVacationKind = 'coletiva' | 'setor' | 'individual';
+export type TeamVacationKind =
+  | 'coletiva'
+  | 'setor'
+  | 'individual'
+  | 'atestado'
+  | 'afastamento'
+  | 'falta_justificada';
+
+export const TEAM_ABSENCE_KIND_LABELS: Record<TeamVacationKind, string> = {
+  coletiva: 'Férias Coletivas (Fábrica)',
+  setor: 'Férias Coletivas (Setor)',
+  individual: 'Férias Individuais',
+  atestado: 'Atestado Médico',
+  afastamento: 'Afastamento (INSS / Licença)',
+  falta_justificada: 'Falta Justificada / Outra',
+};
+
+export const TEAM_ABSENCE_SHORT_LABELS: Record<TeamVacationKind, string> = {
+  coletiva: 'Férias Coletivas',
+  setor: 'Férias do Setor',
+  individual: 'Férias',
+  atestado: 'Atestado Médico',
+  afastamento: 'Afastamento INSS / Licença',
+  falta_justificada: 'Falta / Ocorrência',
+};
+
+export function isCollectiveVacationKind(kind: TeamVacationKind): boolean {
+  return kind === 'coletiva' || kind === 'setor';
+}
+
+export function isIndividualAbsenceKind(kind: TeamVacationKind): boolean {
+  return !isCollectiveVacationKind(kind);
+}
+
+export function isAbsenceActiveOnDate(
+  vac: { startDate: string; endDate: string },
+  dateISO: string,
+): boolean {
+  if (!vac.startDate || !dateISO) return false;
+  if (vac.startDate > dateISO) return false;
+  if (!vac.endDate) return true; // Indeterminado
+  return vac.endDate >= dateISO;
+}
+
+export function doesAbsenceOverlapRange(
+  vac: { startDate: string; endDate: string },
+  startISO: string,
+  endISO: string,
+): boolean {
+  if (!vac.startDate) return false;
+  if (vac.startDate > endISO) return false;
+  if (!vac.endDate) return true; // Indeterminado
+  return vac.endDate >= startISO;
+}
 
 export type FabricationType = 'INTERNA' | 'TERCEIRIZADA' | 'MISTA';
 

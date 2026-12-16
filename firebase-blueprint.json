@@ -608,13 +608,13 @@
     },
     "TeamVacation": {
       "title": "TeamVacation",
-      "description": "Collective, sector-wide, or individual team vacation period managed exclusively by PCP.",
+      "description": "Collective, sector-wide, or individual team vacation, medical certificate, leave (INSS/licença), or justified absence record managed exclusively by PCP.",
       "type": "object",
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["coletiva", "setor", "individual"],
-          "description": "Vacation scope kind"
+          "enum": ["coletiva", "setor", "individual", "atestado", "afastamento", "falta_justificada"],
+          "description": "Vacation or absence category"
         },
         "employeeName": {
           "type": "string",
@@ -633,14 +633,12 @@
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Vacation start date (YYYY-MM-DD)"
+          "description": "Absence start date (YYYY-MM-DD)"
         },
         "endDate": {
           "type": "string",
-          "minLength": 10,
           "maxLength": 10,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Vacation end date (YYYY-MM-DD)"
+          "description": "Absence end date (YYYY-MM-DD) or empty string when indeterminate"
         },
         "notes": {
           "type": "string",
