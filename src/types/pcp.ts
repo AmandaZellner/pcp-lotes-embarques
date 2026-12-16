@@ -28,7 +28,6 @@ export type CalendarExceptionType =
 export type StandardCalendarScope =
   | 'fabrica_geral'
   | ProductionSector
-  | 'retoque_acabamento'
   | 'preparacao'
   | 'usinagem'
   | 'serraria_corte'
@@ -275,8 +274,7 @@ export const CALENDAR_SCOPE_LABELS: Record<StandardCalendarScope, string> = {
   marcenaria: 'Marcenaria',
   tampos: 'Tampos',
   montagem: 'Montagem',
-  pintura: 'Pintura / Lustração',
-  retoque_acabamento: 'Retoque / Acabamento',
+  pintura: 'Retoque / Pintura',
   tapecaria: 'Tapeçaria',
   preparacao: 'Preparação',
   usinagem: 'Usinagem',
@@ -297,7 +295,6 @@ export const INDIVIDUAL_VACATION_SECTORS: Exclude<StandardCalendarScope, 'fabric
   'tampos',
   'montagem',
   'pintura',
-  'retoque_acabamento',
   'tapecaria',
   'preparacao',
   'usinagem',
@@ -326,6 +323,7 @@ export function isStandardCalendarScope(value?: string | null): value is Standar
 export function getCalendarScopeLabel(scope?: string | null): string {
   const trimmed = String(scope || '').trim();
   if (!trimmed) return CALENDAR_SCOPE_LABELS.fabrica_geral;
+  if (trimmed === 'retoque_acabamento') return CALENDAR_SCOPE_LABELS.pintura;
   if (isStandardCalendarScope(trimmed)) {
     return CALENDAR_SCOPE_LABELS[trimmed];
   }

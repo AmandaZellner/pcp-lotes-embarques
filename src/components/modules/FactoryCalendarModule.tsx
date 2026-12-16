@@ -202,18 +202,13 @@ export function FactoryCalendarModule({
 
   const savedCustomSectors = useMemo(() => {
     const set = new Set<string>();
-    for (const ex of calendarExceptions) {
-      const sc = String(ex.scope || '').trim();
-      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
-    }
-    for (const v of teamVacations) {
-      const sc = String(v.sector || '').trim();
-      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
-    }
-    for (const emp of sectorEmployees) {
-      const sc = String(emp.sector || '').trim();
-      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
-    }
+    const addIfCustom = (raw?: string | null) => {
+      const sc = String(raw || '').trim();
+      if (sc && sc !== 'retoque_acabamento' && !isStandardCalendarScope(sc)) set.add(sc);
+    };
+    for (const ex of calendarExceptions) addIfCustom(ex.scope);
+    for (const v of teamVacations) addIfCustom(v.sector);
+    for (const emp of sectorEmployees) addIfCustom(emp.sector);
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [calendarExceptions, teamVacations, sectorEmployees]);
 
