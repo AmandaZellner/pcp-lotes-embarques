@@ -39,6 +39,7 @@ import {
   getActiveMissingMaterialAlerts,
   getSectorStatusOptions,
   isSectorOpCompleted,
+  normalizeSectorOpStatus,
   PRODUCTION_SECTOR_LABELS,
   SECTOR_OPERATION_STATUS_LABELS,
   STAGE_STATUS_LABELS,
@@ -407,13 +408,13 @@ function projectEntryForSector(
 
   const defaultDoneStatus: SectorOperationStatus =
     sector === 'tampos' ? 'enviado_montagem' : 'concluido';
-  const sectorOpStatus: SectorOperationStatus =
-    sectorOp?.status ??
-    (isCompletedInSector
+  const sectorOpStatus: SectorOperationStatus = sectorOp?.status
+    ? normalizeSectorOpStatus(sectorOp.status, sector)
+    : isCompletedInSector
       ? defaultDoneStatus
       : sectorStatus === 'em_andamento'
         ? 'em_producao'
-        : 'na_fila');
+        : 'na_fila';
 
   const overdue = computeOverdueInfo(entry.factoryDeadlineDate, isCompletedInSector, today);
 
@@ -2517,13 +2518,10 @@ export function SectorScheduleModule({
                   <h2 className="text-base font-bold text-slate-900 leading-tight">
                     {reportHeaderMeta.sectorTitle}
                   </h2>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    {reportHeaderMeta.sectorSubtitle}
-                  </p>
                 </div>
               </div>
 
-              <div className="text-right font-mono text-[11px] text-slate-800 space-y-0.5 tabular-nums whitespace-nowrap shrink-0">
+              <div className="text-right font-mono text-[11px] text-slate-800 space-y-0.5 tabular-nums max-w-[480px] shrink-0">
                 <div>
                   <span className="font-sans text-slate-500">Lote(s) / Ref.: </span>
                   <strong className="text-slate-900">{reportHeaderMeta.referenceLabel}</strong>
@@ -2536,12 +2534,12 @@ export function SectorScheduleModule({
                   <span className="font-sans text-slate-500">Emissão PCP: </span>
                   <strong className="text-slate-700">{formatBRDate(today)}</strong>
                 </div>
+                {reportHeaderMeta.factoryDeadlineBanner && (
+                  <div className="pt-1 font-sans text-[10px] font-semibold text-amber-900 leading-snug">
+                    {reportHeaderMeta.factoryDeadlineBanner}
+                  </div>
+                )}
               </div>
-            </div>
-
-            {/* Highlighted Amber Sector Deadline Banner */}
-            <div className="px-3 py-1.5 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded text-[11px] font-bold text-amber-950">
-              {reportHeaderMeta.factoryDeadlineBanner}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-300 rounded divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs">
@@ -2599,9 +2597,6 @@ export function SectorScheduleModule({
                     <table className="w-full text-left border-collapse text-[11px]">
                       <thead>
                         <tr className="bg-slate-100 border-b border-slate-400 text-[10px] font-bold text-slate-800 uppercase">
-                          <th className="py-1.5 px-1.5 text-center border-r border-slate-300">
-                            Ord
-                          </th>
                           <th className="py-1.5 px-1.5 border-r border-slate-300">
                             Pedido Cliente/Repre
                           </th>
@@ -2612,13 +2607,7 @@ export function SectorScheduleModule({
                           <th className="py-1.5 px-1.5 border-r border-slate-300">
                             Especificação
                           </th>
-                          <th className="py-1.5 px-1.5 border-r border-slate-300">
-                            Sub-conjunto / Instrução
-                          </th>
                           <th className="py-1.5 px-1.5 border-r border-slate-300">Observações</th>
-                          <th className="py-1.5 px-1.5 border-r border-slate-300">
-                            UF / Embarque
-                          </th>
                           <th className="py-1.5 px-1.5 text-right border-r border-slate-300">
                             Qtd
                           </th>
@@ -2626,11 +2615,8 @@ export function SectorScheduleModule({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-300">
-                        {block.rows.map((r, idx) => (
+                        {block.rows.map((r) => (
                           <tr key={`pr_${block.id}_${r.key}`}>
-                            <td className="py-1.5 px-1.5 text-center font-mono font-bold border-r border-slate-200">
-                              {String(idx + 1).padStart(2, '0')}
-                            </td>
                             <td className="py-1.5 px-1.5 font-mono border-r border-slate-200">
                               <div className="font-bold text-slate-900">{r.pedido}</div>
                               {r.internalPedido && (
@@ -2680,27 +2666,8 @@ export function SectorScheduleModule({
                                 '—'
                               )}
                             </td>
-                            <td className="py-1.5 px-1.5 text-[10px] border-r border-slate-200">
-                              <div className="font-semibold text-slate-900">
-                                {r.subConjuntoInstrucao || '—'}
-                              </div>
-                              {r.proximoSetor && (
-                                <div className="text-[9.5px] text-slate-500">
-                                  Próx.: {r.proximoSetor}
-                                </div>
-                              )}
-                            </td>
                             <td className="py-1.5 px-1.5 text-[10px] text-slate-700 whitespace-pre-wrap border-r border-slate-200">
                               {r.observacoes || '—'}
-                            </td>
-                            <td className="py-1.5 px-1.5 font-mono whitespace-nowrap border-r border-slate-200">
-                              <div className="font-bold">
-                                {r.uf || '—'}
-                                {r.isRedespacho ? ' RED' : ''}
-                              </div>
-                              <div className="text-[10px] text-slate-500">
-                                {formatBRDate(r.effectiveShipDate)}
-                              </div>
                             </td>
                             <td className="py-1.5 px-1.5 text-right font-mono font-bold whitespace-nowrap border-r border-slate-200">
                               {formatInt(r.quantidade)}

@@ -39,6 +39,7 @@ import {
   type QueueStatus,
   type RoleDirectoryEntry,
   type RoutingStage,
+  type SectorHeadcountMap,
   type SectorOccurrenceReason,
   type SectorOperationState,
   type SectorOperationStatus,
@@ -71,6 +72,30 @@ import {
 } from '../utils/pcpEngine';
 
 const GOAL_SETTINGS_STORAGE_KEY = 'pcp_goal_settings_v1';
+const SECTOR_HEADCOUNTS_STORAGE_KEY = 'pcp_sector_headcounts_v1';
+
+function sanitizeSectorHeadcounts(raw: unknown): SectorHeadcountMap {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: SectorHeadcountMap = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = String(key ?? '').trim().slice(0, 64);
+    const num = Math.round(Number(val));
+    if (cleanKey && Number.isFinite(num) && num >= 0 && num <= 5000) {
+      result[cleanKey] = num;
+    }
+  }
+  return result;
+}
+
+function readCachedSectorHeadcounts(): SectorHeadcountMap {
+  try {
+    const raw = window.localStorage.getItem(SECTOR_HEADCOUNTS_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizeSectorHeadcounts(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
 
 function readCachedGoalSettings(): PcpGoalSettings {
   try {
@@ -366,6 +391,9 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
   const [productRoutings, setProductRoutings] = useState<ProductRouting[]>([]);
   const [goalSettings, setGoalSettings] = useState<PcpGoalSettings>(readCachedGoalSettings);
+  const [sectorHeadcounts, setSectorHeadcounts] = useState<SectorHeadcountMap>(
+    readCachedSectorHeadcounts,
+  );
   const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
   const [roleDirectory, setRoleDirectory] = useState<RoleDirectoryEntry[]>([]);
   const [loadingData, setLoadingData] = useState(true);
@@ -547,6 +575,25 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       },
     );
 
+    const headcountsDocRef = doc(db, 'pcp_settings', 'sector_headcounts');
+    const unsubHeadcounts = onSnapshot(
+      headcountsDocRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const raw = snap.data() as { headcounts?: unknown };
+        const next = sanitizeSectorHeadcounts(raw.headcounts);
+        setSectorHeadcounts(next);
+        try {
+          window.localStorage.setItem(SECTOR_HEADCOUNTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+      },
+      (err) => {
+        console.warn('[Settings] Falha ao ouvir pcp_settings/sector_headcounts:', err);
+      },
+    );
+
     return () => {
       unsubBatches();
       unsubDeadlines();
@@ -555,6 +602,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       unsubItems();
       unsubRoutings();
       unsubSettings();
+      unsubHeadcounts();
     };
   }, [uid, realRole]);
 
@@ -658,6 +706,36 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       }
     }
   }, [uid, loadingData, realRole, calendarExceptions, batchItems, specialDeadlines]);
+
+  const saveSectorHeadcounts = useCallback(
+    async (nextMap: SectorHeadcountMap) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem alterar o quadro de funcionários dos setores.');
+      }
+      const clean = sanitizeSectorHeadcounts(nextMap);
+      setSectorHeadcounts(clean);
+      try {
+        window.localStorage.setItem(SECTOR_HEADCOUNTS_STORAGE_KEY, JSON.stringify(clean));
+      } catch {
+        // Ignore storage quota errors
+      }
+      try {
+        await setDoc(
+          doc(db, 'pcp_settings', 'sector_headcounts'),
+          {
+            headcounts: clean,
+            tenantId: TENANT_ID,
+            updatedBy: uid,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'pcp_settings/sector_headcounts');
+      }
+    },
+    [uid, realRole],
+  );
 
   const saveGoalSettings = useCallback(
     async (
@@ -2868,10 +2946,12 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     batchItems,
     productRoutings,
     goalSettings,
+    sectorHeadcounts,
     userProfiles,
     roleDirectory,
     loadingData,
     saveGoalSettings,
+    saveSectorHeadcounts,
     saveBatch,
     updateBatchRealized,
     deleteBatch,

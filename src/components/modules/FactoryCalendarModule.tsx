@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   CartesianGrid,
@@ -14,9 +14,11 @@ import {
   AlertTriangle,
   Building2,
   CalendarDays,
+  CheckCircle2,
   Database,
   Pencil,
   Plus,
+  Save,
   Trash2,
   UserRound,
   Users,
@@ -28,11 +30,14 @@ import type {
   CalendarScope,
   FactoryCalendarException,
   ProductionBatch,
+  SectorHeadcountMap,
   TeamVacationRecord,
 } from '../../types/pcp';
 import {
   getCalendarScopeLabel,
   isStandardCalendarScope,
+  PRODUCTION_SECTOR_LABELS,
+  PRODUCTION_SECTORS,
 } from '../../types/pcp';
 import { CalendarSectorSelect } from '../CalendarSectorSelect';
 import type { CalendarExceptionInput, TeamVacationInput } from '../../hooks/usePcpData';
@@ -55,12 +60,14 @@ interface Props {
   batchItems: BatchItem[];
   calendarExceptions: FactoryCalendarException[];
   teamVacations: TeamVacationRecord[];
+  sectorHeadcounts?: SectorHeadcountMap;
   canManage: boolean;
   loading: boolean;
   onSaveException: (input: CalendarExceptionInput) => Promise<void>;
   onDeleteException: (id: string) => Promise<void>;
   onSaveTeamVacation: (input: TeamVacationInput) => Promise<void>;
   onDeleteTeamVacation: (id: string) => Promise<void>;
+  onSaveSectorHeadcounts?: (next: SectorHeadcountMap) => Promise<void>;
   onSeedExceptions: (year: number) => Promise<void>;
 }
 
@@ -112,12 +119,14 @@ export function FactoryCalendarModule({
   batchItems,
   calendarExceptions,
   teamVacations,
+  sectorHeadcounts = {},
   canManage,
   loading,
   onSaveException,
   onDeleteException,
   onSaveTeamVacation,
   onDeleteTeamVacation,
+  onSaveSectorHeadcounts,
   onSeedExceptions,
 }: Props) {
   const [selectedYear, setSelectedYear] = useState<number>(2027);
@@ -128,8 +137,15 @@ export function FactoryCalendarModule({
   const [vacModalOpen, setVacModalOpen] = useState(false);
   const [vacLaunchMode, setVacLaunchMode] = useState<'collective_or_sector' | 'employee'>('employee');
   const [vacForm, setVacForm] = useState<TeamVacationInput>(EMPTY_VACATION);
+  const [headcountDraft, setHeadcountDraft] = useState<SectorHeadcountMap>(sectorHeadcounts);
+  const [savingHeadcounts, setSavingHeadcounts] = useState(false);
+  const [headcountSavedMsg, setHeadcountSavedMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  useEffect(() => {
+    setHeadcountDraft(sectorHeadcounts);
+  }, [sectorHeadcounts]);
 
   const knownEmployeeNames = useMemo(() => {
     const set = new Set<string>();
@@ -954,6 +970,144 @@ export function FactoryCalendarModule({
             </table>
           </div>
         )}
+      </div>
+
+      {/* Section 5: Quadro Total de Funcionários por Setor (PCP-ONLY edit) */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Quadro Total de Funcionários por Setor (Mão de Obra Base)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Define o efetivo total de cada setor para cálculo automático da Mão de Obra Ativa e alertas de férias no Dashboard do Setor.
+            </p>
+          </div>
+          {canManage && onSaveSectorHeadcounts && (
+            <button
+              type="button"
+              disabled={savingHeadcounts}
+              onClick={async () => {
+                setSavingHeadcounts(true);
+                setHeadcountSavedMsg(null);
+                try {
+                  await onSaveSectorHeadcounts(headcountDraft);
+                  setHeadcountSavedMsg('Quadro salvo com sucesso.');
+                } finally {
+                  setSavingHeadcounts(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingHeadcounts ? 'Salvando...' : 'Salvar Quadro'}
+            </button>
+          )}
+        </div>
+
+        {headcountSavedMsg && (
+          <div className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>{headcountSavedMsg}</span>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                <th className="py-2.5 px-4">Setor Produtivo</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Quadro Total</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Em Férias Hoje</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Mão de Obra Ativa Hoje</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {PRODUCTION_SECTORS.map((sec) => {
+                const total = Math.max(0, Number(headcountDraft[sec]) || 0);
+                const collectiveStop =
+                  calendarExceptions.some(
+                    (ex) =>
+                      ex.type === 'ferias_coletivas' &&
+                      (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sec) &&
+                      ex.date <= today &&
+                      (ex.endDate || ex.date) >= today,
+                  ) ||
+                  teamVacations.some(
+                    (v) =>
+                      v.kind !== 'individual' &&
+                      (v.sector === 'fabrica_geral' || v.sector === sec) &&
+                      v.startDate <= today &&
+                      v.endDate >= today,
+                  );
+                const uniqueToday = new Set<string>();
+                for (const v of teamVacations) {
+                  if (
+                    v.kind === 'individual' &&
+                    v.sector === sec &&
+                    v.startDate <= today &&
+                    v.endDate >= today
+                  ) {
+                    uniqueToday.add(v.employeeName.trim().toUpperCase() || v.id);
+                  }
+                }
+                const onVac = collectiveStop ? total : uniqueToday.size;
+                const activeNow = total > 0 ? Math.max(0, total - onVac) : 0;
+
+                return (
+                  <tr key={sec} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-4 font-medium text-slate-900">
+                      {PRODUCTION_SECTOR_LABELS[sec]}
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      {canManage && onSaveSectorHeadcounts ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={1}
+                          value={headcountDraft[sec] ?? ''}
+                          placeholder="0"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeadcountDraft((prev) => ({
+                              ...prev,
+                              [sec]: val === '' ? 0 : Math.max(0, Math.round(Number(val) || 0)),
+                            }));
+                            setHeadcountSavedMsg(null);
+                          }}
+                          className="w-24 px-2.5 py-1 text-right font-mono text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                        />
+                      ) : (
+                        <span className="font-mono tabular-nums font-semibold text-slate-900">
+                          {total > 0 ? total : '—'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">
+                      {collectiveStop ? (
+                        <span className="text-amber-800 font-semibold">Férias coletivas</span>
+                      ) : onVac > 0 ? (
+                        <span className="text-amber-800 font-semibold">{onVac} em férias</span>
+                      ) : (
+                        <span className="text-slate-400">0</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold">
+                      {total > 0 ? (
+                        <span className={onVac > 0 ? 'text-amber-900' : 'text-emerald-700'}>
+                          {activeNow} / {total} ativos
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 font-normal">Não cadastrado</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Create/Edit Exception Modal */}

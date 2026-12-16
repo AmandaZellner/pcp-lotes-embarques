@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
   CalendarDays,
+  CheckCircle2,
   Pencil,
   Plus,
+  Save,
   Trash2,
   UserRound,
   Users,
@@ -14,11 +16,15 @@ import type {
   CalendarExceptionType,
   CalendarScope,
   FactoryCalendarException,
+  ProductionSector,
+  SectorHeadcountMap,
   TeamVacationRecord,
 } from '../types/pcp';
 import {
   getCalendarScopeLabel,
   isStandardCalendarScope,
+  PRODUCTION_SECTOR_LABELS,
+  PRODUCTION_SECTORS,
 } from '../types/pcp';
 import { CalendarSectorSelect } from './CalendarSectorSelect';
 import type { CalendarExceptionInput, TeamVacationInput } from '../hooks/usePcpData';
@@ -36,13 +42,16 @@ interface CalendarVacationModalProps {
   open: boolean;
   onClose: () => void;
   canManage: boolean;
+  scopedSector?: ProductionSector | null;
   calendarExceptions: FactoryCalendarException[];
   teamVacations: TeamVacationRecord[];
+  sectorHeadcounts?: SectorHeadcountMap;
   onSaveException: (input: CalendarExceptionInput) => Promise<void>;
   onDeleteException: (id: string) => Promise<void>;
   onSaveTeamVacation: (input: TeamVacationInput) => Promise<void>;
   onDeleteTeamVacation: (id: string) => Promise<void>;
-  initialTab?: 'holidays' | 'vacations';
+  onSaveSectorHeadcounts?: (next: SectorHeadcountMap) => Promise<void>;
+  initialTab?: 'holidays' | 'vacations' | 'headcount';
 }
 
 type VacationLaunchMode = 'collective_or_sector' | 'employee';
@@ -79,22 +88,57 @@ export function CalendarVacationModal({
   open,
   onClose,
   canManage,
+  scopedSector = null,
   calendarExceptions,
   teamVacations,
+  sectorHeadcounts = {},
   onSaveException,
   onDeleteException,
   onSaveTeamVacation,
   onDeleteTeamVacation,
+  onSaveSectorHeadcounts,
   initialTab = 'holidays',
 }: CalendarVacationModalProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'holidays' | 'vacations'>(initialTab);
+  const [activeSubTab, setActiveSubTab] = useState<'holidays' | 'vacations' | 'headcount'>(
+    initialTab === 'headcount' && !canManage ? 'holidays' : initialTab,
+  );
   const [exForm, setExForm] = useState<CalendarExceptionInput>(EMPTY_EXCEPTION);
   const [vacLaunchMode, setVacLaunchMode] = useState<VacationLaunchMode>('employee');
   const [vacForm, setVacForm] = useState<TeamVacationInput>(EMPTY_VACATION);
+  const [headcountDraft, setHeadcountDraft] = useState<SectorHeadcountMap>(sectorHeadcounts);
+  const [headcountSavedMsg, setHeadcountSavedMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    setHeadcountDraft(sectorHeadcounts);
+  }, [sectorHeadcounts, open]);
+
+  useEffect(() => {
+    if (open) {
+      setActiveSubTab(initialTab === 'headcount' && !canManage ? 'holidays' : initialTab);
+      setErrorMsg(null);
+      setHeadcountSavedMsg(null);
+    }
+  }, [open, initialTab, canManage]);
+
   const today = useMemo(() => todayISO(), []);
+
+  // When a Sector Leader opens the calendar, show ONLY factory-wide + their own sector records
+  const visibleCalendarExceptions = useMemo(() => {
+    if (!scopedSector) return calendarExceptions;
+    return calendarExceptions.filter(
+      (ex) => !ex.scope || ex.scope === 'fabrica_geral' || ex.scope === scopedSector,
+    );
+  }, [calendarExceptions, scopedSector]);
+
+  const visibleTeamVacations = useMemo(() => {
+    if (!scopedSector) return teamVacations;
+    return teamVacations.filter(
+      (v) =>
+        (v.kind === 'coletiva' && v.sector === 'fabrica_geral') || v.sector === scopedSector,
+    );
+  }, [teamVacations, scopedSector]);
 
   // Previously registered employee names for quick autocomplete in "Férias por Funcionário"
   const knownEmployeeNames = useMemo(() => {
@@ -126,22 +170,76 @@ export function CalendarVacationModal({
     const y = Number(yStr) || 2026;
     const mIdx = (Number(mStr) || 1) - 1;
     const bounds = getMonthDateBounds(y, mIdx);
-    const weightMap = buildCalendarWeightMap(calendarExceptions, { teamVacations });
+    const weightMap = buildCalendarWeightMap(visibleCalendarExceptions, {
+      teamVacations: visibleTeamVacations,
+      sector: scopedSector ?? undefined,
+    });
     const wd = computeWorkdaysInRange(bounds.startISO, bounds.endISO, weightMap, today, 42);
     const vacs = getActiveVacationsInRange(
       bounds.startISO,
       bounds.endISO,
-      teamVacations,
-      calendarExceptions,
+      visibleTeamVacations,
+      visibleCalendarExceptions,
+      scopedSector ?? undefined,
     );
     return {
       monthLabel: `${mStr}/${yStr}`,
       ...wd,
       vacSummary: vacs,
     };
-  }, [today, calendarExceptions, teamVacations]);
+  }, [today, visibleCalendarExceptions, visibleTeamVacations, scopedSector]);
+
+  const todayOnVacationBySector = useMemo(() => {
+    const map: Record<string, { individualCount: number; collectiveStop: boolean }> = {};
+    for (const sec of PRODUCTION_SECTORS) {
+      const collectiveStop =
+        calendarExceptions.some(
+          (ex) =>
+            ex.type === 'ferias_coletivas' &&
+            (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sec) &&
+            ex.date <= today &&
+            (ex.endDate || ex.date) >= today,
+        ) ||
+        teamVacations.some(
+          (v) =>
+            v.kind !== 'individual' &&
+            (v.sector === 'fabrica_geral' || v.sector === sec) &&
+            v.startDate <= today &&
+            v.endDate >= today,
+        );
+      const uniqueNames = new Set<string>();
+      for (const v of teamVacations) {
+        if (
+          v.kind === 'individual' &&
+          v.sector === sec &&
+          v.startDate <= today &&
+          v.endDate >= today
+        ) {
+          uniqueNames.add(v.employeeName.trim().toUpperCase() || v.id);
+        }
+      }
+      map[sec] = { individualCount: uniqueNames.size, collectiveStop };
+    }
+    return map;
+  }, [calendarExceptions, teamVacations, today]);
 
   if (!open) return null;
+
+  const handleSaveHeadcounts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage || !onSaveSectorHeadcounts) return;
+    setErrorMsg(null);
+    setHeadcountSavedMsg(null);
+    setSaving(true);
+    try {
+      await onSaveSectorHeadcounts(headcountDraft);
+      setHeadcountSavedMsg('Quadro de funcionários salvo e sincronizado com os dashboards dos setores.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao salvar quadro de funcionários.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const resetVacationForm = (mode: VacationLaunchMode) => {
     setVacLaunchMode(mode);
@@ -273,11 +371,17 @@ export function CalendarVacationModal({
                 Calendário Fabril &amp; Férias
               </h2>
               <span className="text-[11px] font-medium text-slate-500 border-l border-slate-200 pl-2">
-                {canManage ? 'Gestão PCP' : 'Somente leitura'}
+                {canManage
+                  ? 'Gestão PCP'
+                  : scopedSector
+                    ? `Somente leitura · Setor ${PRODUCTION_SECTOR_LABELS[scopedSector]} e Fábrica Geral`
+                    : 'Somente leitura'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Regra Franco Bachot 5×2 (42h/sem · média 8,4h/dia útil). Feriados e férias coletivas/setoriais descontam dias úteis; férias individuais alertam capacidade reduzida.
+              {scopedSector
+                ? `Exibindo apenas feriados gerais da fábrica e férias vinculadas ao setor ${PRODUCTION_SECTOR_LABELS[scopedSector]}. Alterações somente via PCP.`
+                : 'Regra Franco Bachot 5×2 (42h/sem · média 8,4h/dia útil). Feriados e férias coletivas/setoriais descontam dias úteis; férias individuais alertam capacidade reduzida.'}
             </p>
           </div>
           <button
@@ -332,7 +436,7 @@ export function CalendarVacationModal({
               }`}
             >
               <CalendarDays className="w-3.5 h-3.5" />
-              Feriados &amp; Pontes ({calendarExceptions.length})
+              Feriados &amp; Pontes ({visibleCalendarExceptions.length})
             </button>
             <button
               type="button"
@@ -347,8 +451,26 @@ export function CalendarVacationModal({
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              Férias ({teamVacations.length})
+              Férias ({visibleTeamVacations.length})
             </button>
+            {canManage && onSaveSectorHeadcounts && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('headcount');
+                  setErrorMsg(null);
+                  setHeadcountSavedMsg(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded cursor-pointer ${
+                  activeSubTab === 'headcount'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <UserRound className="w-3.5 h-3.5" />
+                Quadro por Setor
+              </button>
+            )}
           </div>
         </div>
 
@@ -532,14 +654,16 @@ export function CalendarVacationModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {calendarExceptions.length === 0 ? (
+                    {visibleCalendarExceptions.length === 0 ? (
                       <tr>
                         <td colSpan={canManage ? 5 : 4} className="py-6 text-center text-slate-500">
-                          Nenhum feriado ou ponte cadastrado ainda.
+                          {scopedSector
+                            ? `Nenhum feriado geral ou do setor ${PRODUCTION_SECTOR_LABELS[scopedSector]} cadastrado.`
+                            : 'Nenhum feriado ou ponte cadastrado ainda.'}
                         </td>
                       </tr>
                     ) : (
-                      calendarExceptions.map((ex) => (
+                      visibleCalendarExceptions.map((ex) => (
                         <tr key={ex.id} className="hover:bg-slate-50/70">
                           <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap text-slate-900">
                             {formatBRDate(ex.date)}
@@ -594,7 +718,7 @@ export function CalendarVacationModal({
                 </table>
               </div>
             </>
-          ) : (
+          ) : activeSubTab === 'vacations' ? (
             <>
               {canManage && (
                 <form
@@ -846,14 +970,16 @@ export function CalendarVacationModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {teamVacations.length === 0 ? (
+                    {visibleTeamVacations.length === 0 ? (
                       <tr>
                         <td colSpan={canManage ? 5 : 4} className="py-6 text-center text-slate-500">
-                          Nenhuma programação de férias cadastrada ainda.
+                          {scopedSector
+                            ? `Nenhuma férias coletiva ou do setor ${PRODUCTION_SECTOR_LABELS[scopedSector]} cadastrada.`
+                            : 'Nenhuma programação de férias cadastrada ainda.'}
                         </td>
                       </tr>
                     ) : (
-                      teamVacations.map((vac) => (
+                      visibleTeamVacations.map((vac) => (
                         <tr key={vac.id} className="hover:bg-slate-50/70">
                           <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap text-slate-900">
                             {formatBRDate(vac.startDate)} até {formatBRDate(vac.endDate)}
@@ -912,6 +1038,107 @@ export function CalendarVacationModal({
                 </table>
               </div>
             </>
+          ) : (
+            <form onSubmit={handleSaveHeadcounts} className="space-y-4">
+              <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                  Quadro Total de Funcionários por Setor (Mão de Obra Base)
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Defina o total de colaboradores ativos de cada setor. O Dashboard do Setor desconta automaticamente os colaboradores em férias hoje e alerta sobre saídas previstas nos próximos 15 dias.
+                </p>
+              </div>
+
+              {headcountSavedMsg && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{headcountSavedMsg}</span>
+                </div>
+              )}
+
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-2.5 px-3">Setor Produtivo</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                        Quadro Total (Funcionários)
+                      </th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Em Férias Hoje</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Ativos Hoje</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {PRODUCTION_SECTORS.map((sec) => {
+                      const total = Math.max(0, Number(headcountDraft[sec]) || 0);
+                      const info = todayOnVacationBySector[sec] ?? {
+                        individualCount: 0,
+                        collectiveStop: false,
+                      };
+                      const onVac = info.collectiveStop ? total : info.individualCount;
+                      const activeNow = total > 0 ? Math.max(0, total - onVac) : 0;
+
+                      return (
+                        <tr key={sec} className="hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-900">
+                            {PRODUCTION_SECTOR_LABELS[sec]}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              max={500}
+                              step={1}
+                              value={headcountDraft[sec] ?? ''}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setHeadcountDraft((prev) => ({
+                                  ...prev,
+                                  [sec]: val === '' ? 0 : Math.max(0, Math.round(Number(val) || 0)),
+                                }));
+                                setHeadcountSavedMsg(null);
+                              }}
+                              aria-label={`Quadro total de funcionários do setor ${PRODUCTION_SECTOR_LABELS[sec]}`}
+                              className="w-24 px-2.5 py-1 text-right font-mono text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                            />
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">
+                            {info.collectiveStop ? (
+                              <span className="text-amber-800 font-semibold">Parada / Coletiva</span>
+                            ) : onVac > 0 ? (
+                              <span className="text-amber-800 font-semibold">{onVac} em férias</span>
+                            ) : (
+                              <span className="text-slate-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                            {total > 0 ? (
+                              <span className={onVac > 0 ? 'text-amber-900' : 'text-emerald-700'}>
+                                {activeNow} / {total} ativos
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 font-normal">Não informado</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {saving ? 'Salvando...' : 'Salvar Quadro de Funcionários'}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>

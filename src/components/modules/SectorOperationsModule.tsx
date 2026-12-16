@@ -18,6 +18,7 @@ import {
 import {
   getSectorStatusOptions,
   isSectorOpCompleted,
+  normalizeSectorOpStatus,
   PRODUCTION_SECTOR_LABELS,
   SECTOR_OPERATION_STATUS_LABELS,
   type BatchItem,
@@ -77,8 +78,9 @@ type QuickStatusFilter =
   | 'atrasados'
   | 'na_fila'
   | 'em_producao'
+  | 'enviado_montagem'
   | 'aguardando_mp'
-  | 'concluidos';
+  | 'concluido';
 
 const SECTOR_HINTS: Record<ProductionSector, string> = {
   tampos: 'Fabricação de tampos, bordas, colagem e acabamentos planos',
@@ -209,24 +211,17 @@ function resolveInitialSectorStatus(
   sector: ProductionSector,
   matchingStages: RoutingStage[],
   isItemCompleted: boolean,
-  proximoSetor: string,
+  _proximoSetor: string,
 ): SectorOperationStatus {
   const stored = item.sectorOperations?.[sector]?.status;
-  if (stored) return stored;
+  if (stored) return normalizeSectorOpStatus(stored, sector);
 
   const progressMap = item.stageProgress ?? {};
   if (matchingStages.length > 0) {
     const statuses = matchingStages.map((st) => progressMap[st.key] ?? 'pendente');
     const allDone = isItemCompleted || statuses.every((s) => s === 'concluido');
     if (allDone) {
-      if (sector === 'tampos') {
-        const normNext = proximoSetor
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase();
-        return normNext.includes('pintur') ? 'enviado_pintura' : 'enviado_montagem';
-      }
-      return 'concluido';
+      return sector === 'tampos' ? 'enviado_montagem' : 'concluido';
     }
     if (statuses.some((s) => s === 'em_andamento' || s === 'concluido')) {
       return 'em_producao';
@@ -702,8 +697,9 @@ export function SectorOperationsModule({
       atrasados: scopedOverdueEntries.length,
       na_fila: all.filter((e) => e.opStatus === 'na_fila').length,
       em_producao: all.filter((e) => e.opStatus === 'em_producao').length,
+      enviado_montagem: all.filter((e) => e.opStatus === 'enviado_montagem').length,
       aguardando_mp: all.filter((e) => e.opStatus === 'aguardando_mp').length,
-      concluidos: all.filter((e) => e.isCompletedInSector).length,
+      concluido: all.filter((e) => e.opStatus === 'concluido').length,
     };
   }, [scopedOverdueEntries, scopedPeriodEntries]);
 
@@ -712,8 +708,9 @@ export function SectorOperationsModule({
     if (statusFilter === 'atrasados') return isInOverdue || e.isOverdueInSector;
     if (statusFilter === 'na_fila') return e.opStatus === 'na_fila';
     if (statusFilter === 'em_producao') return e.opStatus === 'em_producao';
+    if (statusFilter === 'enviado_montagem') return e.opStatus === 'enviado_montagem';
     if (statusFilter === 'aguardando_mp') return e.opStatus === 'aguardando_mp';
-    if (statusFilter === 'concluidos') return e.isCompletedInSector;
+    if (statusFilter === 'concluido') return e.opStatus === 'concluido';
     return true;
   };
 
@@ -1172,15 +1169,24 @@ export function SectorOperationsModule({
               { key: 'atrasados', label: 'Atrasados', count: quickStatusCounts.atrasados },
               { key: 'na_fila', label: 'Na Fila', count: quickStatusCounts.na_fila },
               { key: 'em_producao', label: 'Em Produção', count: quickStatusCounts.em_producao },
+              ...(sector === 'tampos'
+                ? [
+                    {
+                      key: 'enviado_montagem' as QuickStatusFilter,
+                      label: 'Enviado para Montagem',
+                      count: quickStatusCounts.enviado_montagem,
+                    },
+                  ]
+                : []),
               {
                 key: 'aguardando_mp',
                 label: 'Aguardando Matéria-Prima',
                 count: quickStatusCounts.aguardando_mp,
               },
               {
-                key: 'concluidos',
-                label: 'Concluídos / Enviados',
-                count: quickStatusCounts.concluidos,
+                key: 'concluido',
+                label: 'Concluído / Disponível',
+                count: quickStatusCounts.concluido,
               },
             ] as Array<{ key: QuickStatusFilter; label: string; count: number }>
           ).map((f) => {
@@ -1324,20 +1330,18 @@ export function SectorOperationsModule({
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2 px-2.5 text-center w-10">Ord</th>
-                        <th className="py-2 px-2.5 min-w-[155px]">Pedido / Alertas</th>
-                        <th className="py-2 px-2.5 w-20">Lote</th>
-                        <th className="py-2 px-2.5 min-w-[180px]">Produto / Referência</th>
-                        <th className="py-2 px-2.5 min-w-[170px]">Especificação / Lam. AP</th>
-                        <th className="py-2 px-2.5 min-w-[140px]">Instrução / Próx.</th>
-                        <th className="py-2 px-2.5 w-28">Prazo / UF</th>
-                        <th className="py-2 px-2.5 text-right w-28">Produção</th>
-                        <th className="py-2 px-2.5 min-w-[205px]">Status ({sectorLabel})</th>
-                        <th className="py-2 px-2.5 text-right w-36">Apontamento</th>
+                        <th className="py-2 px-2 w-[13%]">Pedido / Alertas</th>
+                        <th className="py-2 px-2 w-[7%]">Lote</th>
+                        <th className="py-2 px-2 w-[21%]">Produto / Referência</th>
+                        <th className="py-2 px-2 w-[19%]">Especificação / Lam. AP</th>
+                        <th className="py-2 px-2 w-[10%]">Prazo / UF</th>
+                        <th className="py-2 px-2 text-right w-[8%]">Produção</th>
+                        <th className="py-2 px-2 w-[14%]">Status ({sectorLabel})</th>
+                        <th className="py-2 px-2 text-right w-[8%]">Apontamento</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {block.rows.map((entry, idx) => {
+                      {block.rows.map((entry) => {
                         const isBusy = busyId === entry.key;
                         const rowPct =
                           entry.quantidade > 0
@@ -1359,10 +1363,6 @@ export function SectorOperationsModule({
                                       : 'hover:bg-slate-50/80'
                             }`}
                           >
-                            <td className="py-2.5 px-2.5 text-center font-mono font-semibold text-slate-500 tabular-nums align-top">
-                              {String(idx + 1).padStart(2, '0')}
-                            </td>
-
                             {/* Pedido + Priority & Occurrence Alerts */}
                             <td className="py-2.5 px-2.5 align-top space-y-1">
                               <div>
@@ -1484,18 +1484,7 @@ export function SectorOperationsModule({
                               )}
                             </td>
 
-                            <td className="py-2.5 px-2.5 align-top">
-                              <div className="font-medium text-slate-900 leading-snug">
-                                {entry.subConjuntoInstrucao || '—'}
-                              </div>
-                              {entry.proximoSetor && (
-                                <div className="text-[10.5px] text-slate-500 mt-0.5">
-                                  Próx.: {entry.proximoSetor}
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="py-2.5 px-2.5 font-mono whitespace-nowrap align-top">
+                            <td className="py-2.5 px-2 font-mono whitespace-nowrap align-top">
                               <div className="font-semibold text-slate-900 tabular-nums">
                                 {formatBRShortDate(entry.factoryDeadlineDate)}{' '}
                                 <span className="text-[10px] font-normal text-slate-500">

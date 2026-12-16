@@ -204,6 +204,8 @@ export const DEFAULT_PCP_GOAL_SETTINGS: PcpGoalSettings = {
   assistanceUpGoal: 0,
 };
 
+export type SectorHeadcountMap = Record<string, number>;
+
 export interface BatchSpecialDeadline {
   id: string;
   batchCode: string;
@@ -729,28 +731,35 @@ export const SECTOR_OPERATION_STATUS_LABELS: Record<SectorOperationStatus, strin
   na_fila: 'Na Fila',
   em_producao: 'Em Produção',
   aguardando_mp: 'Aguardando Matéria-Prima',
-  enviado_pintura: 'Enviado para Pintura',
+  enviado_pintura: 'Concluído / Disponível',
   enviado_montagem: 'Enviado para Montagem',
-  concluido: 'Concluído / Enviado',
+  concluido: 'Concluído / Disponível',
 };
 
 export const SECTOR_OPERATION_STATUS_SHORT_LABELS: Record<SectorOperationStatus, string> = {
   na_fila: 'Na Fila',
   em_producao: 'Em Produção',
   aguardando_mp: 'Aguardando MP',
-  enviado_pintura: 'Env. Pintura',
+  enviado_pintura: 'Concluído',
   enviado_montagem: 'Env. Montagem',
-  concluido: 'Concluído',
+  concluido: 'Concluído / Disp.',
 };
 
 export function getSectorStatusOptions(sector: ProductionSector): SectorOperationStatus[] {
   if (sector === 'tampos') {
-    return ['na_fila', 'em_producao', 'enviado_pintura', 'enviado_montagem', 'aguardando_mp'];
-  }
-  if (sector === 'marcenaria') {
-    return ['na_fila', 'em_producao', 'enviado_pintura', 'enviado_montagem', 'aguardando_mp', 'concluido'];
+    return ['na_fila', 'em_producao', 'enviado_montagem', 'aguardando_mp', 'concluido'];
   }
   return ['na_fila', 'em_producao', 'aguardando_mp', 'concluido'];
+}
+
+export function normalizeSectorOpStatus(
+  status: SectorOperationStatus | undefined,
+  sector: ProductionSector,
+): SectorOperationStatus {
+  if (!status) return 'na_fila';
+  if (status === 'enviado_pintura') return 'concluido';
+  if (status === 'enviado_montagem' && sector !== 'tampos') return 'concluido';
+  return status;
 }
 
 export function isSectorOpCompleted(status: SectorOperationStatus): boolean {
@@ -800,14 +809,29 @@ export function getActiveItemOccurrences(
 
 export function getActiveMissingMaterialAlerts(
   item?: BatchItem | null,
-): Array<{ sector: ProductionSector; note: string }> {
+): Array<{
+  sector: ProductionSector;
+  note: string;
+  reportedAt?: string;
+  reportedBy?: string;
+}> {
   if (!item?.sectorOperations) return [];
-  const list: Array<{ sector: ProductionSector; note: string }> = [];
+  const list: Array<{
+    sector: ProductionSector;
+    note: string;
+    reportedAt?: string;
+    reportedBy?: string;
+  }> = [];
   for (const [sec, op] of Object.entries(item.sectorOperations) as Array<
     [ProductionSector, SectorOperationState | undefined]
   >) {
-    if (op?.status === 'aguardando_mp' && op.missingMaterialNote) {
-      list.push({ sector: sec, note: op.missingMaterialNote });
+    if (op?.status === 'aguardando_mp') {
+      list.push({
+        sector: sec,
+        note: op.missingMaterialNote?.trim() || 'Matéria-prima pendente',
+        reportedAt: op.missingMaterialReportedAt,
+        reportedBy: op.missingMaterialReportedBy,
+      });
     }
   }
   return list;

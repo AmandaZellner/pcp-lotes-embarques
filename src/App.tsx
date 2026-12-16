@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   CalendarDays,
@@ -13,6 +14,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  PackageX,
   ShieldCheck,
   UserRound,
   X,
@@ -31,11 +33,13 @@ import { BiDashboardModule } from './components/modules/BiDashboardModule';
 import { AccessControlModal } from './components/AccessControlModal';
 import { CalendarVacationModal } from './components/CalendarVacationModal';
 import {
+  getActiveMissingMaterialAlerts,
   PRODUCTION_SECTOR_LABELS,
   ROLE_META,
   type ProductionSector,
   type UserRole,
 } from './types/pcp';
+import { getItemMovementStatus, getPrimaryOrderNumber } from './utils/pcpEngine';
 
 type PrimaryTab =
   | 'batches'
@@ -391,9 +395,51 @@ function WorkspaceShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [calendarModalOpen, setCalendarModalOpen] = useState(false);
+  const [calendarModalTab, setCalendarModalTab] = useState<'holidays' | 'vacations' | 'headcount'>(
+    'holidays',
+  );
+  const [showAllMpAlerts, setShowAllMpAlerts] = useState(false);
   const [importVersion, setImportVersion] = useState(0);
 
   const pcpData = usePcpData(user && profile ? user.uid : null, realRole);
+
+  // Real-time PCP alerts whenever any sector flags an item as "Aguardando Matéria-Prima"
+  const pcpMissingMaterialAlerts = useMemo(() => {
+    const list: Array<{
+      id: string;
+      pedido: string;
+      lote: string;
+      produto: string;
+      descricao: string;
+      sector: ProductionSector;
+      material: string;
+      reportedBy?: string;
+    }> = [];
+    for (const item of pcpData.batchItems) {
+      if (getItemMovementStatus(item).isCancelled) continue;
+      const alerts = getActiveMissingMaterialAlerts(item);
+      if (alerts.length === 0) continue;
+      const pedido = getPrimaryOrderNumber(item) || item.pedido || '—';
+      for (const al of alerts) {
+        list.push({
+          id: `${item.id}_${al.sector}`,
+          pedido,
+          lote: item.lote,
+          produto: item.produto,
+          descricao: item.descricao,
+          sector: al.sector,
+          material: al.note || 'Matéria-prima não especificada',
+          reportedBy: al.reportedBy,
+        });
+      }
+    }
+    return list;
+  }, [pcpData.batchItems]);
+
+  const openCalendarModalOn = (tab: 'holidays' | 'vacations' | 'headcount' = 'holidays') => {
+    setCalendarModalTab(tab);
+    setCalendarModalOpen(true);
+  };
 
   if (authLoading) {
     return (
@@ -585,7 +631,7 @@ function WorkspaceShell() {
           <button
             type="button"
             onClick={() => {
-              setCalendarModalOpen(true);
+              openCalendarModalOn('holidays');
               setMobileMenuOpen(false);
             }}
             className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
@@ -710,9 +756,10 @@ function WorkspaceShell() {
                 specialDeadlines={pcpData.specialDeadlines}
                 calendarExceptions={pcpData.calendarExceptions}
                 teamVacations={pcpData.teamVacations}
+                sectorHeadcounts={pcpData.sectorHeadcounts}
                 productRoutings={pcpData.productRoutings}
                 canManageCalendar={false}
-                onOpenCalendarModal={() => setCalendarModalOpen(true)}
+                onOpenCalendarModal={() => openCalendarModalOn('vacations')}
                 loading={pcpData.loadingData}
               />
             ) : (
@@ -736,6 +783,75 @@ function WorkspaceShell() {
             )
           ) : (
             <>
+              {/* Real-Time PCP Alert Panel: Itens Aguardando Matéria-Prima */}
+              {pcpMissingMaterialAlerts.length > 0 && (
+                <div className="no-print mb-4 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-lg p-3.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/80">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PackageX className="w-4 h-4 text-amber-700 shrink-0" />
+                      <h2 className="text-xs font-bold uppercase tracking-wide text-amber-950">
+                        Alerta PCP — Falta de Matéria-Prima ({pcpMissingMaterialAlerts.length}{' '}
+                        {pcpMissingMaterialAlerts.length === 1 ? 'item parado' : 'itens parados'})
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {pcpMissingMaterialAlerts.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllMpAlerts((v) => !v)}
+                          className="text-[11px] font-semibold text-amber-900 hover:underline cursor-pointer"
+                        >
+                          {showAllMpAlerts
+                            ? 'Mostrar menos'
+                            : `Ver todos (${pcpMissingMaterialAlerts.length})`}
+                        </button>
+                      )}
+                      {activeTab !== 'sector_schedule' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('sector_schedule')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200/70 hover:bg-amber-200 rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Abrir Programação por Setor
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                    {(showAllMpAlerts
+                      ? pcpMissingMaterialAlerts
+                      : pcpMissingMaterialAlerts.slice(0, 3)
+                    ).map((al) => (
+                      <div
+                        key={al.id}
+                        className="bg-white/90 border border-amber-200 rounded-md px-3 py-2 text-xs flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                            <strong className="text-slate-900">Pedido {al.pedido}</strong>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">Lote {al.lote}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="font-sans font-semibold text-amber-900">
+                              Setor {PRODUCTION_SECTOR_LABELS[al.sector]}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-700 truncate" title={`${al.produto} ${al.descricao}`}>
+                            <span className="font-semibold text-slate-800">{al.produto}</span>
+                            {al.descricao ? ` — ${al.descricao}` : ''}
+                          </div>
+                          <div className="text-[11px] text-amber-950 leading-snug">
+                            <strong>Material faltante:</strong> {al.material}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* TAB 1: Programação de Lotes */}
               {activeTab === 'batches' && (
                 <BatchScheduleModule
@@ -757,7 +873,7 @@ function WorkspaceShell() {
                   onBulkSaveSpecialDeadlines={pcpData.bulkSaveSpecialDeadlines}
                   onDeleteSpecialDeadline={pcpData.deleteSpecialDeadline}
                   onGoToImport={handleGoToImport}
-                  onOpenCalendarModal={() => setCalendarModalOpen(true)}
+                  onOpenCalendarModal={() => openCalendarModalOn('holidays')}
                 />
               )}
 
@@ -861,7 +977,7 @@ function WorkspaceShell() {
                 {permissions.canManageCalendar && (
                   <button
                     type="button"
-                    onClick={() => setCalendarModalOpen(true)}
+                    onClick={() => openCalendarModalOn('holidays')}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
                   >
                     <CalendarDays className="w-3.5 h-3.5" />
@@ -887,9 +1003,11 @@ function WorkspaceShell() {
                   specialDeadlines={pcpData.specialDeadlines}
                   calendarExceptions={pcpData.calendarExceptions}
                   teamVacations={pcpData.teamVacations}
+                  sectorHeadcounts={pcpData.sectorHeadcounts}
                   productRoutings={pcpData.productRoutings}
                   canManageCalendar={permissions.canManageCalendar}
-                  onOpenCalendarModal={() => setCalendarModalOpen(true)}
+                  onOpenCalendarModal={() => openCalendarModalOn('vacations')}
+                  onOpenHeadcountModal={() => openCalendarModalOn('headcount')}
                   loading={pcpData.loadingData}
                 />
               )}
@@ -950,12 +1068,14 @@ function WorkspaceShell() {
                   batchItems={pcpData.batchItems}
                   calendarExceptions={pcpData.calendarExceptions}
                   teamVacations={pcpData.teamVacations}
+                  sectorHeadcounts={pcpData.sectorHeadcounts}
                   canManage={permissions.canManageCalendar}
                   loading={pcpData.loadingData}
                   onSaveException={pcpData.saveCalendarException}
                   onDeleteException={pcpData.deleteCalendarException}
                   onSaveTeamVacation={pcpData.saveTeamVacation}
                   onDeleteTeamVacation={pcpData.deleteTeamVacation}
+                  onSaveSectorHeadcounts={pcpData.saveSectorHeadcounts}
                   onSeedExceptions={pcpData.seedDefaultCalendarExceptions}
                 />
               )}
@@ -983,12 +1103,16 @@ function WorkspaceShell() {
         open={calendarModalOpen}
         onClose={() => setCalendarModalOpen(false)}
         canManage={permissions.canManageCalendar}
+        scopedSector={isSectorLeaderView ? effectiveSector : null}
         calendarExceptions={pcpData.calendarExceptions}
         teamVacations={pcpData.teamVacations}
+        sectorHeadcounts={pcpData.sectorHeadcounts}
         onSaveException={pcpData.saveCalendarException}
         onDeleteException={pcpData.deleteCalendarException}
         onSaveTeamVacation={pcpData.saveTeamVacation}
         onDeleteTeamVacation={pcpData.deleteTeamVacation}
+        onSaveSectorHeadcounts={pcpData.saveSectorHeadcounts}
+        initialTab={calendarModalTab}
       />
     </div>
   );

@@ -553,6 +553,21 @@
       },
       "required": ["assistancePieceGoal", "assistanceUpGoal", "tenantId", "updatedBy", "updatedAt"]
     },
+    "SectorHeadcountSettings": {
+      "title": "SectorHeadcountSettings",
+      "description": "PCP-managed total active employee headcount per factory sector stored under pcp_settings/sector_headcounts.",
+      "type": "object",
+      "properties": {
+        "headcounts": {
+          "type": "object",
+          "description": "Map of sector key to total registered employee headcount (e.g. tampos: 10)"
+        },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["headcounts", "tenantId", "updatedBy", "updatedAt"]
+    },
     "SectorAccess": {
       "title": "SectorAccess",
       "description": "Username/Sector access credential entry managed exclusively by the Primary Admin (Amanda Zellner), storing scrypt password hashes and encrypted previews without plaintext passwords.",

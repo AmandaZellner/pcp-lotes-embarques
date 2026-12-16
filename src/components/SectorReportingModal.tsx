@@ -249,17 +249,13 @@ export function SectorReportingModal({
     setScrapQty('0');
     setReason('');
 
-    // Suggest default destination based on routing next sector
-    const normNext = nextSectorHint
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
-    if (sector === 'tampos' || sector === 'marcenaria') {
-      if (normNext.includes('pintur')) {
-        setCompletionStatus('enviado_pintura');
-      } else {
-        setCompletionStatus('enviado_montagem');
-      }
+    // Suggest default destination upon 100% completion
+    if (sector === 'tampos') {
+      const normNext = nextSectorHint
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      setCompletionStatus(normNext.includes('montag') ? 'enviado_montagem' : 'concluido');
     } else {
       setCompletionStatus('concluido');
     }
@@ -486,24 +482,13 @@ export function SectorReportingModal({
                   </div>
                 </div>
 
-                {/* Destination status when reaching 100% */}
-                {willComplete && (sector === 'tampos' || sector === 'marcenaria') && (
+                {/* Destination status when reaching 100% in Tampos */}
+                {willComplete && sector === 'tampos' && (
                   <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-md space-y-2">
                     <div className="text-xs font-semibold text-emerald-950">
-                      Destino ao concluir 100% no setor:
+                      Status ao concluir 100% no setor Tampos:
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCompletionStatus('enviado_pintura')}
-                        className={`px-3 py-2 text-xs font-semibold rounded-md border text-center transition-colors cursor-pointer ${
-                          completionStatus === 'enviado_pintura'
-                            ? 'bg-indigo-700 text-white border-indigo-700'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50'
-                        }`}
-                      >
-                        Enviado para Pintura
-                      </button>
                       <button
                         type="button"
                         onClick={() => setCompletionStatus('enviado_montagem')}
@@ -515,12 +500,18 @@ export function SectorReportingModal({
                       >
                         Enviado para Montagem
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompletionStatus('concluido')}
+                        className={`px-3 py-2 text-xs font-semibold rounded-md border text-center transition-colors cursor-pointer ${
+                          completionStatus === 'concluido'
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
+                        }`}
+                      >
+                        Concluído / Disponível
+                      </button>
                     </div>
-                    {nextSectorHint && (
-                      <div className="text-[11px] text-emerald-800">
-                        Roteiro previsto: <strong>{nextSectorHint}</strong>
-                      </div>
-                    )}
                   </div>
                 )}
 

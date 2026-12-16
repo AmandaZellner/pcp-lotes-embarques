@@ -1474,16 +1474,13 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
             const rowsHtml = `<table>
               <thead>
                 <tr>
-                  <th class="center" style="width:26px;">Ord</th>
-                  <th style="width:100px;">Pedido Cliente/Repre</th>
-                  <th style="width:48px;">Lote</th>
-                  <th style="width:16%;">Produto / Referência</th>
-                  <th style="width:15%;">Especificação (Pintura / Opcionais)</th>
-                  <th style="width:15%;">Sub-conjunto / Instrução</th>
-                  <th style="width:15%;">Observações</th>
-                  <th style="width:72px;">UF / Embarque</th>
-                  <th class="right" style="width:36px;">Qtd</th>
-                  <th class="center" style="width:54px;">Status / Visto</th>
+                  <th style="width:120px;">Pedido Cliente/Repre</th>
+                  <th style="width:52px;">Lote</th>
+                  <th style="width:22%;">Produto / Referência</th>
+                  <th style="width:22%;">Especificação (Pintura / Opcionais)</th>
+                  <th style="width:23%;">Observações</th>
+                  <th class="right" style="width:42px;">Qtd</th>
+                  <th class="center" style="width:58px;">Status / Visto</th>
                 </tr>
               </thead>
               <tbody>
@@ -1503,7 +1500,6 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
                             .join('')}</div>`
                         : '';
                     return `<tr>
-                      <td class="center mono bold">${esc(r.orderLabel)}</td>
                       <td class="mono">
                         <div class="bold" style="word-break:break-word;">${esc(r.pedido)}</div>
                         ${r.internalPedido ? `<div class="muted">Int. ${esc(r.internalPedido)}</div>` : ''}
@@ -1546,17 +1542,9 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
                         }
                         return parts.join('');
                       })()}</td>
-                      <td style="font-size:9px;color:#0f172a;word-break:break-word;">
-                        <div class="bold">${esc(r.subConjuntoInstrucao || '—')}</div>
-                        ${r.proximoSetor ? `<div class="muted" style="margin-top:1px;">Próx.: ${esc(r.proximoSetor)}</div>` : ''}
-                      </td>
                       <td style="font-size:9px;color:#1e293b;white-space:pre-wrap;word-break:break-word;">${
                         r.observacoes ? esc(r.observacoes) : '<span class="muted">—</span>'
                       }</td>
-                      <td class="mono nowrap">
-                        <div class="bold">${esc(r.uf || '—')}${r.isRedespacho ? ' <span style="font-size:8.5px;color:#475569;">RED</span>' : ''}</div>
-                        <div class="muted">${esc(r.shipDate)}</div>
-                      </td>
                       <td class="right mono bold nowrap">${esc(r.qtyLabel)}</td>
                       <td class="center" style="vertical-align:middle;">
                         <div style="display:flex;align-items:center;justify-content:center;gap:4px;">
@@ -1583,9 +1571,6 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
 
   const officialTitle =
     data.sectorTitle || `PROGRAMAÇÃO OFICIAL PCP — ${data.sectorLabel.toUpperCase()}`;
-  const officialSubtitle =
-    data.sectorSubtitle ||
-    `${data.sectorHint} · Meta da Semana: 100% dos itens listados (não deixar pendências)`;
   const rightRefValue = data.referenceLabel || data.weekLabel;
   const rightDeadlineValue = data.deadlineLimitLabel || data.periodLabel;
 
@@ -1596,21 +1581,19 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
         <div style="min-width:0;">
           <div class="brand-name">FRANCO BACHOT · PCP INDUSTRIAL</div>
           <h1 class="doc-title">${esc(officialTitle)}</h1>
-          <div class="doc-subtitle">${esc(officialSubtitle)}</div>
         </div>
       </div>
-      <div class="meta-right">
+      <div class="meta-right" style="max-width:470px;white-space:normal;">
         <div><span class="meta-label">Lote(s) / Ref.: </span><strong>${esc(rightRefValue)}</strong></div>
         <div><span class="meta-label">Concluir até: </span><strong>${esc(rightDeadlineValue)}</strong></div>
         <div><span class="meta-label">Emissão PCP: </span><strong>${esc(data.issuedDate)}</strong></div>
+        ${
+          data.factoryDeadlineBanner
+            ? `<div style="margin-top:3px;font-family:Inter,system-ui,sans-serif;font-size:9px;font-weight:700;color:#92400e;line-height:1.3;">${esc(data.factoryDeadlineBanner)}</div>`
+            : ''
+        }
       </div>
     </div>
-
-    ${
-      data.factoryDeadlineBanner
-        ? `<div style="margin:-4px 0 10px;padding:5px 9px;background:#fef3c7;border:1px solid #f59e0b;border-left:4px solid #d97706;border-radius:3px;font-size:9.8px;font-weight:700;color:#78350f;">${esc(data.factoryDeadlineBanner)}</div>`
-        : ''
-    }
 
     <div class="summary-box">
       <div class="filter-bar">
@@ -1672,9 +1655,6 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
 
   const officialTitle =
     data.sectorTitle || `PROGRAMAÇÃO OFICIAL PCP — ${data.sectorLabel.toUpperCase()}`;
-  const officialSubtitle =
-    data.sectorSubtitle ||
-    `${data.sectorHint} · Meta da Semana: 100% dos itens listados (não deixar pendências)`;
   const rightRefValue = data.referenceLabel || data.weekLabel;
   const rightDeadlineValue = data.deadlineLimitLabel || data.periodLabel;
 
@@ -1689,19 +1669,13 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
   doc.setTextColor(71, 85, 105);
   doc.setFontSize(7.5);
   doc.setFont('helvetica', 'bold');
-  doc.text('FRANCO BACHOT · PCP INDUSTRIAL', marginX + 12, cursorY + 2.4);
+  doc.text('FRANCO BACHOT · PCP INDUSTRIAL', marginX + 12, cursorY + 2.8);
 
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(12);
-  doc.text(officialTitle, marginX + 12, cursorY + 6.8);
+  doc.text(officialTitle, marginX + 12, cursorY + 7.6);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.3);
-  doc.setTextColor(71, 85, 105);
-  const subtitleLines = doc.splitTextToSize(officialSubtitle, contentWidth - 95);
-  doc.text(subtitleLines[0] || officialSubtitle, marginX + 12, cursorY + 10.4);
-
-  // Right metadata (strictly 3 clean right-aligned lines)
+  // Right metadata + compact deadline note right below Emissão PCP
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
@@ -1720,28 +1694,24 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
     align: 'right',
   });
 
-  cursorY += 12.2;
+  let headerBottomY = cursorY + 12.2;
+  if (data.factoryDeadlineBanner) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    doc.setTextColor(146, 64, 14);
+    const noteLines = doc.splitTextToSize(data.factoryDeadlineBanner, 132) as string[];
+    const maxNoteLines = noteLines.slice(0, 2);
+    maxNoteLines.forEach((line, idx) => {
+      doc.text(line, pageWidth - marginX, cursorY + 13.8 + idx * 3.1, { align: 'right' });
+    });
+    headerBottomY = cursorY + 13.8 + maxNoteLines.length * 3.1 + 1.2;
+  }
+
+  cursorY = headerBottomY;
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.5);
   doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
-  cursorY += 2.2;
-
-  if (data.factoryDeadlineBanner) {
-    doc.setFillColor(254, 243, 199);
-    doc.setDrawColor(245, 158, 11);
-    doc.setLineWidth(0.3);
-    doc.rect(marginX, cursorY, contentWidth, 5.8, 'FD');
-    doc.setFillColor(217, 119, 6);
-    doc.rect(marginX, cursorY, 1.3, 5.8, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.7);
-    doc.setTextColor(120, 53, 15);
-    const bannerLines = doc.splitTextToSize(data.factoryDeadlineBanner, contentWidth - 6);
-    doc.text(bannerLines[0] || data.factoryDeadlineBanner, marginX + 3, cursorY + 3.9);
-    cursorY += 7.2;
-  } else {
-    cursorY += 1.4;
-  }
+  cursorY += 3.0;
 
   // Filters + 4 KPI strip
   doc.setDrawColor(203, 213, 225);
@@ -1823,11 +1793,6 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         const prodLines = [r.produto];
         if (r.descricao) prodLines.push(r.descricao);
 
-        const subLines = [r.subConjuntoInstrucao || '—'];
-        if (r.proximoSetor) subLines.push(`Próx.: ${r.proximoSetor}`);
-
-        const ufLines = [`${r.uf || '—'}${r.isRedespacho ? ' RED' : ''}`, r.shipDate];
-
         const specLines: string[] = [];
         if (r.pintura || r.laminadoAp || r.opcionais || r.pesCode) {
           if (r.pintura) specLines.push(`Pintura: ${r.pintura}`);
@@ -1839,14 +1804,11 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         }
 
         return [
-          r.orderLabel,
           pedidoLines.join('\n'),
           r.lote,
           prodLines.join('\n'),
           specLines.join('\n') || '—',
-          subLines.join('\n'),
           r.observacoes || '—',
-          ufLines.join('\n'),
           r.qtyLabel,
           r.isCompletedInSector ? 'OK' : '',
         ];
@@ -1857,14 +1819,11 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         margin: { left: marginX, right: marginX, bottom: 16 },
         head: [
           [
-            'ORD',
             'PEDIDO CLIENTE/REPRE',
             'LOTE',
             'PRODUTO / REFERÊNCIA',
             'ESPECIFICAÇÃO (Pintura / Opcionais)',
-            'SUB-CONJUNTO / INSTRUÇÃO',
             'OBSERVAÇÕES',
-            'UF / EMBARQUE',
             'QTD',
             'VISTO',
           ],
@@ -1874,8 +1833,8 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         showHead: 'everyPage',
         styles: {
           font: 'helvetica',
-          fontSize: 7.1,
-          cellPadding: 1.6,
+          fontSize: 7.2,
+          cellPadding: 1.7,
           textColor: [15, 23, 42],
           lineColor: [148, 163, 184],
           lineWidth: 0.2,
@@ -1886,32 +1845,29 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
           fillColor: [241, 245, 249],
           textColor: [15, 23, 42],
           fontStyle: 'bold',
-          fontSize: 6.5,
+          fontSize: 6.7,
           lineColor: [100, 116, 139],
           lineWidth: 0.25,
         },
-        // Sum = 10 + 32 + 16 + 44 + 41 + 40 + 40 + 23 + 12 + 19 = 277mm (A4 landscape usable width)
+        // Sum = 38 + 18 + 62 + 62 + 64 + 14 + 19 = 277mm (A4 landscape usable width)
         columnStyles: {
-          0: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
-          1: { cellWidth: 32, fontStyle: 'bold' },
-          2: { cellWidth: 16, fontStyle: 'bold' },
-          3: { cellWidth: 44 },
-          4: { cellWidth: 41 },
-          5: { cellWidth: 40 },
-          6: { cellWidth: 40 },
-          7: { cellWidth: 23 },
-          8: { cellWidth: 12, halign: 'right', fontStyle: 'bold' },
-          9: { cellWidth: 19, halign: 'center', valign: 'middle' },
+          0: { cellWidth: 38, fontStyle: 'bold' },
+          1: { cellWidth: 18, fontStyle: 'bold' },
+          2: { cellWidth: 62 },
+          3: { cellWidth: 62 },
+          4: { cellWidth: 64 },
+          5: { cellWidth: 14, halign: 'right', fontStyle: 'bold' },
+          6: { cellWidth: 19, halign: 'center', valign: 'middle' },
         },
         didDrawCell: (hookData) => {
-          if (hookData.section === 'body' && hookData.column.index === 4) {
+          if (hookData.section === 'body' && hookData.column.index === 3) {
             const rowData = block.rows[hookData.row.index];
             if (rowData?.laminadoAp) {
               doc.setFillColor(67, 56, 202);
               doc.rect(hookData.cell.x, hookData.cell.y, 1.1, hookData.cell.height, 'F');
             }
           }
-          if (hookData.section === 'body' && hookData.column.index === 9) {
+          if (hookData.section === 'body' && hookData.column.index === 6) {
             const boxSize = 3.8;
             const cx = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
             const cy = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
