@@ -14,6 +14,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  PackageCheck,
   PackageX,
   ShieldCheck,
   UserRound,
@@ -32,14 +33,21 @@ import { ImportScheduleModule } from './components/modules/ImportScheduleModule'
 import { BiDashboardModule } from './components/modules/BiDashboardModule';
 import { AccessControlModal } from './components/AccessControlModal';
 import { CalendarVacationModal } from './components/CalendarVacationModal';
+import { FulfillInterSectorModal } from './components/InterSectorPendenciesPanel';
 import {
   getActiveMissingMaterialAlerts,
   PRODUCTION_SECTOR_LABELS,
   ROLE_META,
+  type InterSectorRequest,
   type ProductionSector,
   type UserRole,
 } from './types/pcp';
-import { getItemMovementStatus, getPrimaryOrderNumber } from './utils/pcpEngine';
+import {
+  formatBRShortDate,
+  formatInt,
+  getItemMovementStatus,
+  getPrimaryOrderNumber,
+} from './utils/pcpEngine';
 
 type PrimaryTab =
   | 'batches'
@@ -399,11 +407,12 @@ function WorkspaceShell() {
     'holidays',
   );
   const [showAllMpAlerts, setShowAllMpAlerts] = useState(false);
+  const [pcpFulfillTarget, setPcpFulfillTarget] = useState<InterSectorRequest | null>(null);
   const [importVersion, setImportVersion] = useState(0);
 
   const pcpData = usePcpData(user && profile ? user.uid : null, realRole);
 
-  // Real-time PCP alerts whenever any sector flags an item as "Aguardando Matéria-Prima"
+  // Real-time PCP alerts combining structured inter-sector pendencies + any legacy aguardando_mp flags
   const pcpMissingMaterialAlerts = useMemo(() => {
     const list: Array<{
       id: string;
@@ -411,30 +420,66 @@ function WorkspaceShell() {
       lote: string;
       produto: string;
       descricao: string;
-      sector: ProductionSector;
+      fromSectorLabel: string;
+      toSectorLabel?: string;
       material: string;
+      requestedQty?: number;
+      fulfilledQty?: number;
+      productionDeadlineISO?: string;
+      shippingDeadlineISO?: string;
+      uf?: string;
       reportedBy?: string;
+      request?: InterSectorRequest;
     }> = [];
+
+    const openRequests = pcpData.interSectorRequests.filter((r) => r.status !== 'concluido');
+    const coveredItemSectors = new Set<string>();
+
+    for (const req of openRequests) {
+      coveredItemSectors.add(`${req.itemId}__${req.fromSector}`);
+      list.push({
+        id: req.id,
+        pedido: req.pedido,
+        lote: req.lote,
+        produto: req.produto,
+        descricao: req.descricao,
+        fromSectorLabel: req.fromSectorLabel,
+        toSectorLabel: req.toSectorLabel,
+        material: req.missingDescription,
+        requestedQty: req.requestedQty,
+        fulfilledQty: req.fulfilledQty,
+        productionDeadlineISO: req.productionDeadlineISO,
+        shippingDeadlineISO: req.shippingDeadlineISO,
+        uf: req.uf,
+        reportedBy: req.requestedByName,
+        request: req,
+      });
+    }
+
     for (const item of pcpData.batchItems) {
       if (getItemMovementStatus(item).isCancelled) continue;
       const alerts = getActiveMissingMaterialAlerts(item);
       if (alerts.length === 0) continue;
       const pedido = getPrimaryOrderNumber(item) || item.pedido || '—';
       for (const al of alerts) {
+        if (coveredItemSectors.has(`${item.id}__${al.sector}`)) continue;
         list.push({
           id: `${item.id}_${al.sector}`,
           pedido,
           lote: item.lote,
           produto: item.produto,
           descricao: item.descricao,
-          sector: al.sector,
+          fromSectorLabel: PRODUCTION_SECTOR_LABELS[al.sector],
+          toSectorLabel: al.responsibleSectorLabel,
           material: al.note || 'Matéria-prima não especificada',
+          requestedQty: al.missingQty,
+          fulfilledQty: 0,
           reportedBy: al.reportedBy,
         });
       }
     }
     return list;
-  }, [pcpData.batchItems]);
+  }, [pcpData.interSectorRequests, pcpData.batchItems]);
 
   const openCalendarModalOn = (tab: 'holidays' | 'vacations' | 'headcount' = 'holidays') => {
     setCalendarModalTab(tab);
@@ -772,10 +817,13 @@ function WorkspaceShell() {
                 calendarExceptions={pcpData.calendarExceptions}
                 teamVacations={pcpData.teamVacations}
                 productRoutings={pcpData.productRoutings}
+                interSectorRequests={pcpData.interSectorRequests}
                 canEdit={permissions.canEditProduction}
                 userName={profile.displayName}
                 loading={pcpData.loadingData}
                 onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
+                onCreateInterSectorRequest={pcpData.createInterSectorMaterialRequest}
+                onFulfillInterSectorRequest={pcpData.fulfillInterSectorRequest}
                 onLogSectorProduction={pcpData.logSectorProduction}
                 onReportSectorOccurrence={pcpData.reportSectorOccurrence}
                 onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
@@ -784,15 +832,16 @@ function WorkspaceShell() {
             )
           ) : (
             <>
-              {/* Real-Time PCP Alert Panel: Itens Aguardando Matéria-Prima */}
+              {/* Real-Time PCP Alert Panel: Pendências Intersetoriais & Falta de Matéria-Prima */}
               {pcpMissingMaterialAlerts.length > 0 && (
                 <div className="no-print mb-4 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-lg p-3.5 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/80">
                     <div className="flex items-center gap-2 min-w-0">
                       <PackageX className="w-4 h-4 text-amber-700 shrink-0" />
                       <h2 className="text-xs font-bold uppercase tracking-wide text-amber-950">
-                        Alerta PCP — Falta de Matéria-Prima ({pcpMissingMaterialAlerts.length}{' '}
-                        {pcpMissingMaterialAlerts.length === 1 ? 'item parado' : 'itens parados'})
+                        Alerta PCP — Falta de Matéria-Prima &amp; Pendências Intersetoriais (
+                        {pcpMissingMaterialAlerts.length}{' '}
+                        {pcpMissingMaterialAlerts.length === 1 ? 'ocorrência ativa' : 'ocorrências ativas'})
                       </h2>
                     </div>
                     <div className="flex items-center gap-2">
@@ -826,26 +875,64 @@ function WorkspaceShell() {
                     ).map((al) => (
                       <div
                         key={al.id}
-                        className="bg-white/90 border border-amber-200 rounded-md px-3 py-2 text-xs flex items-start gap-2"
+                        className="bg-white/95 border border-amber-200 rounded-md px-3 py-2 text-xs flex flex-col justify-between gap-1.5"
                       >
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                            <strong className="text-slate-900">Pedido {al.pedido}</strong>
-                            <span className="text-slate-400">·</span>
-                            <span className="text-slate-600">Lote {al.lote}</span>
-                            <span className="text-slate-400">·</span>
-                            <span className="font-sans font-semibold text-amber-900">
-                              Setor {PRODUCTION_SECTOR_LABELS[al.sector]}
-                            </span>
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0 space-y-0.5 flex-1">
+                            <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                              <strong className="text-slate-900">Pedido {al.pedido}</strong>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600">Lote {al.lote}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                              <span className="font-semibold text-slate-800">
+                                {al.fromSectorLabel}
+                              </span>
+                              {al.toSectorLabel && (
+                                <>
+                                  <ArrowRight className="w-3 h-3 text-amber-700 shrink-0" />
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 font-semibold text-[10.5px]">
+                                    Resp.: {al.toSectorLabel}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <div
+                              className="text-[11px] text-slate-700 truncate"
+                              title={`${al.produto} ${al.descricao}`}
+                            >
+                              <span className="font-semibold text-slate-800">{al.produto}</span>
+                              {al.descricao ? ` — ${al.descricao}` : ''}
+                            </div>
+                            <div className="text-[11px] text-amber-950 leading-snug">
+                              <strong>Falta:</strong> {al.material}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-700 truncate" title={`${al.produto} ${al.descricao}`}>
-                            <span className="font-semibold text-slate-800">{al.produto}</span>
-                            {al.descricao ? ` — ${al.descricao}` : ''}
-                          </div>
-                          <div className="text-[11px] text-amber-950 leading-snug">
-                            <strong>Material faltante:</strong> {al.material}
-                          </div>
+                        </div>
+                        <div className="pt-1 border-t border-amber-100 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                          <span className="font-mono text-slate-600 tabular-nums">
+                            {al.requestedQty
+                              ? `${formatInt(al.fulfilledQty ?? 0)}/${formatInt(al.requestedQty)} pçs`
+                              : ''}
+                            {al.productionDeadlineISO
+                              ? ` · Prod. ${formatBRShortDate(al.productionDeadlineISO)}`
+                              : ''}
+                            {al.shippingDeadlineISO
+                              ? ` · Emb. ${formatBRShortDate(al.shippingDeadlineISO)}${al.uf ? ` (${al.uf})` : ''}`
+                              : ''}
+                          </span>
+                          {al.request &&
+                            (permissions.canManageBatches || permissions.canEditProduction) && (
+                              <button
+                                type="button"
+                                onClick={() => setPcpFulfillTarget(al.request ?? null)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer whitespace-nowrap"
+                              >
+                                <PackageCheck className="w-3 h-3" />
+                                Apontar / Concluir
+                              </button>
+                            )}
                         </div>
                       </div>
                     ))}
@@ -919,6 +1006,7 @@ function WorkspaceShell() {
                   specialDeadlines={pcpData.specialDeadlines}
                   calendarExceptions={pcpData.calendarExceptions}
                   productRoutings={pcpData.productRoutings}
+                  interSectorRequests={pcpData.interSectorRequests}
                   importVersion={importVersion}
                   canUpdateStatus={
                     permissions.canManageBatches ||
@@ -940,6 +1028,8 @@ function WorkspaceShell() {
                   onUpdateItemMovement={pcpData.updateItemMovementFlags}
                   onCancelOrderByNumber={pcpData.cancelOrderByNumber}
                   onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
+                  onCreateInterSectorRequest={pcpData.createInterSectorMaterialRequest}
+                  onFulfillInterSectorRequest={pcpData.fulfillInterSectorRequest}
                   onLogSectorProduction={pcpData.logSectorProduction}
                   onReportSectorOccurrence={pcpData.reportSectorOccurrence}
                   onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
@@ -1121,6 +1211,15 @@ function WorkspaceShell() {
         onDeleteSectorEmployee={pcpData.deleteSectorEmployee}
         onSaveSectorHeadcounts={pcpData.saveSectorHeadcounts}
         initialTab={calendarModalTab}
+      />
+
+      {/* Apontamento / Conclusão de Pendência Intersetorial (via Alerta PCP) */}
+      <FulfillInterSectorModal
+        open={Boolean(pcpFulfillTarget)}
+        request={pcpFulfillTarget}
+        userName={profile.displayName}
+        onClose={() => setPcpFulfillTarget(null)}
+        onSubmit={pcpData.fulfillInterSectorRequest}
       />
     </div>
   );

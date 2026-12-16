@@ -10,10 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import {
-  MISSING_MATERIAL_SUGGESTIONS,
   PRODUCTION_SECTOR_LABELS,
   SECTOR_OCCURRENCE_REASONS,
   SECTOR_OPERATION_STATUS_LABELS,
+  SUPPLY_RESPONSIBLE_SECTORS,
   type BatchItem,
   type ProductionSector,
   type SectorOccurrenceReason,
@@ -36,15 +36,23 @@ function formatLogDateTime(iso: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Mandatory "O que está faltando?" Modal (when selecting Aguardando MP)
+// 1. Mandatory Missing Material -> Inter-Sector Pendency Modal
 // ---------------------------------------------------------------------------
+export interface MissingMaterialConfirmPayload {
+  responsibleSector: string;
+  missingQty: number;
+  note: string;
+}
+
 interface MissingMaterialModalProps {
   open: boolean;
   item: BatchItem | null;
   sector: ProductionSector;
   initialNote?: string;
+  initialResponsibleSector?: string;
+  defaultMissingQty?: number;
   onCancel: () => void;
-  onConfirm: (note: string) => Promise<void>;
+  onConfirm: (payload: MissingMaterialConfirmPayload) => Promise<void>;
 }
 
 export function MissingMaterialModal({
@@ -52,17 +60,40 @@ export function MissingMaterialModal({
   item,
   sector,
   initialNote = '',
+  initialResponsibleSector = '',
+  defaultMissingQty,
   onCancel,
   onConfirm,
 }: MissingMaterialModalProps) {
+  const [responsibleSector, setResponsibleSector] = useState(initialResponsibleSector);
+  const [missingQty, setMissingQty] = useState<string>('1');
   const [note, setNote] = useState(initialNote);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const itemTotalQty = Math.max(1, Number(item?.quantidade) || 1);
+  const alreadyProduced = Math.max(
+    0,
+    Number(item?.sectorOperations?.[sector]?.producedQty) || 0,
+  );
+  const computedDefaultQty = Math.max(
+    1,
+    Math.round(
+      defaultMissingQty !== undefined && defaultMissingQty > 0
+        ? defaultMissingQty
+        : Math.max(1, itemTotalQty - alreadyProduced),
+    ),
+  );
 
   useEffect(() => {
-    if (open) {
+    if (open && item) {
+      setResponsibleSector(initialResponsibleSector || '');
+      setMissingQty(String(computedDefaultQty));
       setNote(initialNote);
+      setError(null);
+      setSaving(false);
     }
-  }, [open, initialNote]);
+  }, [open, item?.id, initialNote, initialResponsibleSector, computedDefaultQty]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,39 +107,67 @@ export function MissingMaterialModal({
   if (!open || !item) return null;
 
   const pedido = getPrimaryOrderNumber(item);
-
-  const handleAppendSuggestion = (chip: string) => {
-    setNote((curr) => {
-      const trimmed = curr.trim();
-      if (!trimmed) return chip;
-      if (trimmed.toLowerCase().includes(chip.toLowerCase())) return trimmed;
-      return `${trimmed}, ${chip}`;
-    });
-  };
+  const sectorLabel = PRODUCTION_SECTOR_LABELS[sector];
+  const productionSectors = SUPPLY_RESPONSIBLE_SECTORS.filter(
+    (s) => s.group === 'producao' && (s.key !== sector || s.key === responsibleSector),
+  );
+  const supportSectors = SUPPLY_RESPONSIBLE_SECTORS.filter(
+    (s) => s.group === 'apoio' && (s.key !== sector || s.key === responsibleSector),
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = note.trim();
-    if (!clean) return;
+    const cleanSector = responsibleSector.trim();
+    const cleanNote = note.trim();
+    const parsedQty = Math.round(Number(missingQty));
+
+    if (!cleanSector) {
+      setError('Selecione o setor responsável pelo fornecimento ou produção do item faltante.');
+      return;
+    }
+    if (!Number.isFinite(parsedQty) || parsedQty < 1) {
+      setError('Informe uma quantidade faltante válida (mínimo 1 peça).');
+      return;
+    }
+    if (!cleanNote) {
+      setError('Informe qual componente, subconjunto ou matéria-prima está faltando.');
+      return;
+    }
+
     setSaving(true);
+    setError(null);
     try {
-      await onConfirm(clean);
-    } finally {
+      await onConfirm({
+        responsibleSector: cleanSector,
+        missingQty: parsedQty,
+        note: cleanNote,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registrar a pendência de matéria-prima.',
+      );
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full shadow-xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="missing-mp-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-lg max-w-lg w-full shadow-xl overflow-hidden">
         <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <PackageX className="w-4 h-4 text-amber-700 shrink-0" />
-            <div>
-              <h2 className="text-sm font-semibold text-amber-950">
-                Aguardando Matéria-Prima — {PRODUCTION_SECTOR_LABELS[sector]}
+            <div className="min-w-0">
+              <h2 id="missing-mp-title" className="text-sm font-semibold text-amber-950 truncate">
+                Aguardando Matéria-Prima — {sectorLabel}
               </h2>
-              <p className="text-[11px] text-amber-800 font-mono">
+              <p className="text-[11px] text-amber-800 font-mono truncate">
                 Pedido {pedido} · Lote {item.lote} · {item.produto}
               </p>
             </div>
@@ -125,44 +184,104 @@ export function MissingMaterialModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div className="space-y-1.5">
+          <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-xs leading-relaxed">
+            <div className="font-semibold text-slate-800">{item.descricao || item.produto}</div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Ao confirmar, o item ficará bloqueado em <strong>{sectorLabel}</strong> e uma{' '}
+              <strong>pendência intersetorial em tempo real</strong> será aberta automaticamente
+              para o setor responsável e para o PCP.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="missing-mp-sector"
+                className="block text-xs font-semibold text-slate-800 mb-1"
+              >
+                Setor Responsável pelo Fornecimento / Produção{' '}
+                <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="missing-mp-sector"
+                required
+                value={responsibleSector}
+                onChange={(e) => {
+                  setResponsibleSector(e.target.value);
+                  setError(null);
+                }}
+                className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 font-medium focus:outline-none focus:border-amber-600"
+              >
+                <option value="">Selecione o setor responsável...</option>
+                <optgroup label="Setores Produtivos">
+                  {productionSectors.map((sec) => (
+                    <option key={sec.key} value={sec.key}>
+                      {sec.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Suprimentos &amp; Apoio">
+                  {supportSectors.map((sec) => (
+                    <option key={sec.key} value={sec.key}>
+                      {sec.label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="missing-mp-qty"
+                className="block text-xs font-semibold text-slate-800 mb-1"
+              >
+                Quantidade Faltante (pçs)
+              </label>
+              <input
+                id="missing-mp-qty"
+                type="number"
+                min={1}
+                max={100000}
+                value={missingQty}
+                onChange={(e) => {
+                  setMissingQty(e.target.value);
+                  setError(null);
+                }}
+                className="w-full h-9 px-2.5 text-xs font-mono font-semibold text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-amber-600 tabular-nums"
+              />
+              <p className="text-[10.5px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                Saldo item: {formatInt(computedDefaultQty)} de {formatInt(itemTotalQty)} pçs
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-1">
             <label
               htmlFor="missing-material-input"
               className="block text-xs font-semibold text-slate-800"
             >
               O que está faltando? <span className="text-red-600">*</span>
             </label>
-            <p className="text-[11px] text-slate-500">
-              Este alerta aparecerá em destaque na linha do item para o setor e em tempo real para o PCP.
-            </p>
             <textarea
               id="missing-material-input"
               required
-              autoFocus
               rows={3}
-              maxLength={300}
+              maxLength={400}
               value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Ex: Laminado AP PP 2151 (faltam 2 chapas), MDF 25mm ou Fita de Borda..."
+              onChange={(e) => {
+                setNote(e.target.value);
+                setError(null);
+              }}
+              placeholder="Descreva o componente, subconjunto ou insumo faltante (ex.: Estrutura de madeira usinada, base de ferro, chapa laminado AP...)"
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-amber-600"
             />
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-slate-500">Atalhos rápidos:</div>
-            <div className="flex flex-wrap gap-1.5">
-              {MISSING_MATERIAL_SUGGESTIONS.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => handleAppendSuggestion(chip)}
-                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-amber-100 hover:text-amber-950 border border-slate-200 rounded transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  + {chip}
-                </button>
-              ))}
+          {error && (
+            <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-md text-xs text-red-700 font-medium">
+              {error}
             </div>
-          </div>
+          )}
 
           <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
             <button
@@ -175,10 +294,10 @@ export function MissingMaterialModal({
             </button>
             <button
               type="submit"
-              disabled={saving || !note.trim()}
+              disabled={saving || !responsibleSector.trim() || !note.trim()}
               className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md cursor-pointer disabled:opacity-50"
             >
-              {saving ? 'Salvando...' : 'Confirmar Falta de MP'}
+              {saving ? 'Registrando...' : 'Confirmar Falta de MP'}
             </button>
           </div>
         </form>

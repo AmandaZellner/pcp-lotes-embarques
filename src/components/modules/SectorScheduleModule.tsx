@@ -14,6 +14,7 @@ import {
   Download,
   Flame,
   Layers,
+  PackageCheck,
   PackageX,
   Printer,
   RefreshCw,
@@ -24,6 +25,7 @@ import type {
   BatchItem,
   BatchSpecialDeadline,
   FactoryCalendarException,
+  InterSectorRequest,
   ProductionBatch,
   ProductionSector,
   ProductRouting,
@@ -38,6 +40,7 @@ import {
   getActiveItemOccurrences,
   getActiveMissingMaterialAlerts,
   getSectorStatusOptions,
+  getSupplySectorLabel,
   isSectorOpCompleted,
   normalizeSectorOpStatus,
   PRODUCTION_SECTOR_LABELS,
@@ -92,6 +95,7 @@ import { cleanOptionalDisplay, extractLaminadoAp } from '../../utils/spreadsheet
 import { LaminadoApTag } from '../LaminadoApTag';
 import { ItemMovementActions } from '../ItemMovementActions';
 import { MissingMaterialModal, SectorReportingModal } from '../SectorReportingModal';
+import { InterSectorPendenciesPanel } from '../InterSectorPendenciesPanel';
 
 type SectorFilterOption =
   | 'ALL'
@@ -156,6 +160,7 @@ interface Props {
   specialDeadlines: BatchSpecialDeadline[];
   calendarExceptions: FactoryCalendarException[];
   productRoutings: ProductRouting[];
+  interSectorRequests?: InterSectorRequest[];
   importVersion?: number;
   canUpdateStatus: boolean;
   canEditLaminado?: boolean;
@@ -196,6 +201,28 @@ interface Props {
       routingStages?: RoutingStage[];
     },
   ) => Promise<void>;
+  onCreateInterSectorRequest?: (
+    item: BatchItem,
+    fromSector: ProductionSector,
+    input: {
+      toSector: string;
+      missingDescription: string;
+      requestedQty: number;
+      userName: string;
+      productionDeadlineISO?: string;
+      shippingDeadlineISO?: string;
+      uf?: string;
+      routingStages?: RoutingStage[];
+    },
+  ) => Promise<void>;
+  onFulfillInterSectorRequest?: (
+    request: InterSectorRequest,
+    input: {
+      qtyNow: number;
+      note?: string;
+      userName: string;
+    },
+  ) => Promise<{ completed: boolean; fulfilledTotal: number }>;
   onLogSectorProduction?: (
     item: BatchItem,
     sector: ProductionSector,
@@ -503,6 +530,7 @@ export function SectorScheduleModule({
   specialDeadlines,
   calendarExceptions,
   productRoutings,
+  interSectorRequests = [],
   importVersion = 0,
   canUpdateStatus,
   canEditLaminado = false,
@@ -514,6 +542,8 @@ export function SectorScheduleModule({
   onUpdateItemMovement,
   onCancelOrderByNumber,
   onUpdateSectorStatus,
+  onCreateInterSectorRequest,
+  onFulfillInterSectorRequest,
   onLogSectorProduction,
   onReportSectorOccurrence,
   onResolveSectorOccurrence,
@@ -1833,6 +1863,27 @@ export function SectorScheduleModule({
           </div>
         </div>
 
+        {/* Inter-Sector Pendencies Panel (All sectors in ALL view, or targeted sector in specific view) */}
+        {onFulfillInterSectorRequest && (
+          <InterSectorPendenciesPanel
+            requests={
+              selectedSector === 'ALL'
+                ? interSectorRequests
+                : interSectorRequests.filter((r) => r.toSector === selectedSector)
+            }
+            title={
+              selectedSector === 'ALL'
+                ? 'Pendências / Ocorrências Intersetoriais em Aberto (Toda a Fábrica)'
+                : `Pendências / Ocorrências Solicitadas ao Setor ${selectedSectorMeta.label}`
+            }
+            subtitle="Fluxo integrado em tempo real entre setores solicitantes, setores fornecedores e PCP."
+            canFulfill={canUpdateStatus || isAdmin}
+            userName={userName}
+            onFulfill={onFulfillInterSectorRequest}
+            onFeedback={(msg) => setMovementFeedback(msg)}
+          />
+        )}
+
         {/* Row 4: Priority Blocks & Adapted Sector Tables */}
         {loading ? (
           <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-2.5">
@@ -2097,11 +2148,34 @@ export function SectorScheduleModule({
                                             :
                                           </strong>{' '}
                                           {mp.note || 'Matéria-prima pendente'}
+                                          {mp.responsibleSectorLabel && (
+                                            <span className="ml-1 font-semibold text-amber-900">
+                                              · Resp.: {mp.responsibleSectorLabel}
+                                            </span>
+                                          )}
+                                          {mp.missingQty && mp.missingQty > 0 ? (
+                                            <span className="ml-1 font-mono">
+                                              ({formatInt(mp.missingQty)} pçs)
+                                            </span>
+                                          ) : null}
                                         </span>
                                       </div>
                                     ))}
                                   </div>
                                 )}
+                                {selectedSector !== 'ALL' &&
+                                  entry.sectorOpStatus === 'na_fila' &&
+                                  entry.sectorOp?.mpReleasedAt && (
+                                    <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-50 border border-emerald-300 text-emerald-900 text-[10px] font-semibold leading-tight">
+                                      <PackageCheck className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                                      <span>
+                                        Matéria-Prima Entregue / Liberada
+                                        {entry.sectorOp.mpReleasedFromSector
+                                          ? ` (${entry.sectorOp.mpReleasedFromSector})`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  )}
                                 {entry.replacesOrder &&
                                   onCancelOrderByNumber &&
                                   (canUpdateStatus || isAdmin) &&
@@ -2686,23 +2760,52 @@ export function SectorScheduleModule({
         </div>
       )}
 
-      {/* Mandatory Missing Material Modal */}
-      {missingMpTarget && onUpdateSectorStatus && (
+      {/* Mandatory Missing Material -> Inter-Sector Pendency Modal */}
+      {missingMpTarget && (onCreateInterSectorRequest || onUpdateSectorStatus) && (
         <MissingMaterialModal
           open={true}
           item={missingMpTarget.entry.item}
           sector={missingMpTarget.sector}
           initialNote={missingMpTarget.entry.sectorOp?.missingMaterialNote || ''}
+          initialResponsibleSector={missingMpTarget.entry.sectorOp?.missingMaterialSector || ''}
+          defaultMissingQty={
+            missingMpTarget.entry.sectorOp?.missingMaterialQty &&
+            missingMpTarget.entry.sectorOp.missingMaterialQty > 0
+              ? missingMpTarget.entry.sectorOp.missingMaterialQty
+              : Math.max(
+                  1,
+                  missingMpTarget.entry.quantidade -
+                    Math.max(0, Number(missingMpTarget.entry.sectorOp?.producedQty) || 0),
+                )
+          }
           onCancel={() => setMissingMpTarget(null)}
-          onConfirm={async (note) => {
+          onConfirm={async ({ responsibleSector, missingQty, note }) => {
             const { entry, sector } = missingMpTarget;
             setBusyKey(entry.key);
             try {
-              await onUpdateSectorStatus(entry.item, sector, 'aguardando_mp', {
-                missingMaterialNote: note,
-                userName,
-                routingStages: entry.routingStages,
-              });
+              if (onCreateInterSectorRequest) {
+                await onCreateInterSectorRequest(entry.item, sector, {
+                  toSector: responsibleSector,
+                  missingDescription: note,
+                  requestedQty: missingQty,
+                  userName,
+                  productionDeadlineISO: entry.factoryDeadlineDate,
+                  shippingDeadlineISO: entry.effectiveShipDate,
+                  uf: entry.uf,
+                  routingStages: entry.routingStages,
+                });
+                setMovementFeedback(
+                  `Pendência registrada no pedido ${entry.pedido} → ${getSupplySectorLabel(
+                    responsibleSector,
+                  )} (${formatInt(missingQty)} pçs).`,
+                );
+              } else if (onUpdateSectorStatus) {
+                await onUpdateSectorStatus(entry.item, sector, 'aguardando_mp', {
+                  missingMaterialNote: note,
+                  userName,
+                  routingStages: entry.routingStages,
+                });
+              }
               setMissingMpTarget(null);
             } finally {
               setBusyKey(null);

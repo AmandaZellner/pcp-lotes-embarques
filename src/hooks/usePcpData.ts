@@ -19,7 +19,9 @@ import {
   DEFAULT_PCP_GOAL_SETTINGS,
   DEFAULT_STAFF_DIRECTORY,
   emailToSlug,
+  getSupplySectorLabel,
   isSectorOpCompleted,
+  PRODUCTION_SECTOR_LABELS,
   ROLE_META,
   sanitizeDocId,
   SECTOR_OCCURRENCE_REASONS,
@@ -31,6 +33,9 @@ import {
   type CalendarExceptionType,
   type CalendarScope,
   type FactoryCalendarException,
+  type InterSectorRequest,
+  type InterSectorRequestLogEntry,
+  type InterSectorRequestStatus,
   type PcpGoalSettings,
   type ProductionBatch,
   type ProductionSector,
@@ -397,6 +402,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const [calendarExceptions, setCalendarExceptions] = useState<FactoryCalendarException[]>([]);
   const [teamVacations, setTeamVacations] = useState<TeamVacationRecord[]>([]);
   const [sectorEmployees, setSectorEmployees] = useState<SectorEmployee[]>([]);
+  const [interSectorRequests, setInterSectorRequests] = useState<InterSectorRequest[]>([]);
   const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
   const [productRoutings, setProductRoutings] = useState<ProductRouting[]>([]);
   const [goalSettings, setGoalSettings] = useState<PcpGoalSettings>(readCachedGoalSettings);
@@ -414,6 +420,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       setCalendarExceptions([]);
       setTeamVacations([]);
       setSectorEmployees([]);
+      setInterSectorRequests([]);
       setBatchItems([]);
       setProductRoutings([]);
       setUserProfiles([]);
@@ -527,6 +534,28 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       },
     );
 
+    const qInterSector = query(
+      collection(db, 'inter_sector_requests'),
+      where('tenantId', '==', TENANT_ID),
+    );
+    const unsubInterSector = onSnapshot(
+      qInterSector,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<InterSectorRequest, 'id'>) }))
+          .sort((a, b) => {
+            const aOpen = a.status !== 'concluido' ? 0 : 1;
+            const bOpen = b.status !== 'concluido' ? 0 : 1;
+            if (aOpen !== bOpen) return aOpen - bOpen;
+            return (b.requestedAt || '').localeCompare(a.requestedAt || '');
+          });
+        setInterSectorRequests(list);
+      },
+      (err) => {
+        console.warn('[InterSector] Falha ao ouvir inter_sector_requests:', err);
+      },
+    );
+
     const qItems = query(
       collection(db, 'batch_items'),
       where('tenantId', '==', TENANT_ID),
@@ -631,6 +660,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       unsubCal();
       unsubVacations();
       unsubEmployees();
+      unsubInterSector();
       unsubItems();
       unsubRoutings();
       unsubSettings();
@@ -2717,6 +2747,8 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         ].slice(0, 25);
       }
 
+      const keepReleasedBadge = nextStatus === 'na_fila' && Boolean(prev?.mpReleasedAt);
+
       const nextOp: SectorOperationState = {
         status: nextStatus,
         producedQty: nextProduced,
@@ -2726,10 +2758,22 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
           nextStatus === 'aguardando_mp'
             ? truncateStr(options?.missingMaterialNote || prev?.missingMaterialNote || '', 300)
             : '',
+        missingMaterialSector:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialSector || '' : '',
+        missingMaterialSectorLabel:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialSectorLabel || '' : '',
+        missingMaterialQty:
+          nextStatus === 'aguardando_mp' ? Math.max(0, Number(prev?.missingMaterialQty) || 0) : 0,
+        missingMaterialRequestId:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialRequestId || '' : '',
         missingMaterialReportedAt:
           nextStatus === 'aguardando_mp' ? nowIso : '',
         missingMaterialReportedBy:
           nextStatus === 'aguardando_mp' ? actorName : '',
+        mpReleasedAt: keepReleasedBadge ? prev?.mpReleasedAt || '' : '',
+        mpReleasedBy: keepReleasedBadge ? prev?.mpReleasedBy || '' : '',
+        mpReleasedFromSector: keepReleasedBadge ? prev?.mpReleasedFromSector || '' : '',
+        mpReleasedNote: keepReleasedBadge ? prev?.mpReleasedNote || '' : '',
         occurrence: prev?.occurrence,
         logs: nextLogs,
         updatedAt: nowIso,
@@ -2740,6 +2784,305 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       await commitSectorOperationState(item, sector, nextOp, options?.routingStages);
     },
     [uid, commitSectorOperationState],
+  );
+
+  const createInterSectorMaterialRequest = useCallback(
+    async (
+      item: BatchItem,
+      fromSector: ProductionSector,
+      input: {
+        toSector: string;
+        missingDescription: string;
+        requestedQty: number;
+        userName: string;
+        productionDeadlineISO?: string;
+        shippingDeadlineISO?: string;
+        uf?: string;
+        routingStages?: RoutingStage[];
+      },
+    ) => {
+      if (!uid) return;
+      const nowIso = new Date().toISOString();
+      const actorName = truncateStr(input.userName || 'Produção', 120);
+      const cleanDesc = truncateStr(input.missingDescription, 400);
+      const cleanToSector = truncateStr(input.toSector, 64);
+      if (!cleanDesc || !cleanToSector) return;
+
+      const toSectorLabel = truncateStr(getSupplySectorLabel(cleanToSector), 64);
+      const fromSectorLabel = truncateStr(PRODUCTION_SECTOR_LABELS[fromSector], 64);
+      const requestedQty = Math.max(
+        1,
+        Math.min(100000, Math.round(Number(input.requestedQty) || 1)),
+      );
+
+      const prevOp = item.sectorOperations?.[fromSector];
+      const existingOpen = interSectorRequests.find(
+        (r) =>
+          r.status !== 'concluido' &&
+          ((prevOp?.missingMaterialRequestId && r.id === prevOp.missingMaterialRequestId) ||
+            (r.itemId === item.id && r.fromSector === fromSector)),
+      );
+
+      const requestId =
+        existingOpen?.id ??
+        sanitizeDocId(`isr_${fromSector}_${item.id}_${Date.now().toString(36)}`);
+
+      const stages =
+        input.routingStages && input.routingStages.length > 0
+          ? input.routingStages
+          : item.routingStages ?? [];
+
+      const nextOp: SectorOperationState = {
+        status: 'aguardando_mp',
+        producedQty: Math.max(0, Number(prevOp?.producedQty) || 0),
+        reworkQty: Math.max(0, Number(prevOp?.reworkQty) || 0),
+        scrapQty: Math.max(0, Number(prevOp?.scrapQty) || 0),
+        missingMaterialNote: truncateStr(cleanDesc, 300),
+        missingMaterialSector: cleanToSector,
+        missingMaterialSectorLabel: toSectorLabel,
+        missingMaterialQty: requestedQty,
+        missingMaterialRequestId: requestId,
+        missingMaterialReportedAt: nowIso,
+        missingMaterialReportedBy: actorName,
+        mpReleasedAt: '',
+        mpReleasedBy: '',
+        mpReleasedFromSector: '',
+        mpReleasedNote: '',
+        occurrence: prevOp?.occurrence,
+        logs: Array.isArray(prevOp?.logs) ? prevOp.logs : [],
+        updatedAt: nowIso,
+        updatedByUid: uid,
+        updatedByName: actorName,
+      };
+
+      const nextSectorOps: Partial<Record<ProductionSector, SectorOperationState>> = {
+        ...(item.sectorOperations ?? {}),
+        [fromSector]: nextOp,
+      };
+
+      const nextStageProgress: Record<string, StageStatus> = { ...(item.stageProgress ?? {}) };
+      const mappedStageStatus = sectorOpStatusToStageStatus('aguardando_mp');
+      for (const st of stages) {
+        if (st.sector === fromSector) {
+          nextStageProgress[st.key] = mappedStageStatus;
+        }
+      }
+
+      const itemUpdatePayload: Record<string, unknown> = {
+        sectorOperations: sanitizeFirestoreDoc(nextSectorOps as Record<string, unknown>),
+        stageProgress: nextStageProgress,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (stages.length > 0 && item.queueStatus !== 'pronto_embalado') {
+        itemUpdatePayload.queueStatus = 'em_producao';
+        if (realRole === 'admin_pcp' || realRole === 'producao') {
+          itemUpdatePayload.productionStatus = 'em_fabricacao';
+        }
+      }
+
+      const pedidoDisplay = truncateStr(getPrimaryOrderNumber(item) || item.pedido || item.id, 64);
+      const productionDeadlineISO = truncateStr(input.productionDeadlineISO || '', 24);
+      const shippingDeadlineISO = truncateStr(
+        input.shippingDeadlineISO || item.dataEntrega || '',
+        24,
+      );
+      const uf = truncateStr(input.uf || item.uf || '', 8);
+
+      const wb = writeBatch(db);
+      wb.update(doc(db, 'batch_items', item.id), itemUpdatePayload);
+
+      const reqRef = doc(db, 'inter_sector_requests', requestId);
+      if (existingOpen) {
+        const currentFulfilled = Math.max(0, Math.round(Number(existingOpen.fulfilledQty) || 0));
+        const nextStatus: InterSectorRequestStatus =
+          currentFulfilled >= requestedQty
+            ? 'concluido'
+            : currentFulfilled > 0
+              ? 'parcial'
+              : 'pendente';
+        wb.update(reqRef, {
+          toSector: cleanToSector,
+          toSectorLabel,
+          missingDescription: cleanDesc,
+          requestedQty,
+          fulfilledQty: Math.min(requestedQty, currentFulfilled),
+          status: nextStatus,
+          productionDeadlineISO,
+          shippingDeadlineISO,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        wb.set(reqRef, {
+          itemId: truncateStr(item.id, 128),
+          isnItemLote: truncateStr(item.isnItemLote || item.id, 64),
+          lote: truncateStr(item.lote || '', 32),
+          pedido: pedidoDisplay,
+          produto: truncateStr(item.produto || '', 64),
+          descricao: truncateStr(item.descricao || '', 240),
+          uf,
+          productionDeadlineISO,
+          shippingDeadlineISO,
+          fromSector,
+          fromSectorLabel,
+          toSector: cleanToSector,
+          toSectorLabel,
+          missingDescription: cleanDesc,
+          requestedQty,
+          fulfilledQty: 0,
+          status: 'pendente',
+          logs: [],
+          requestedByUid: truncateStr(uid, 128),
+          requestedByName: actorName,
+          requestedAt: nowIso,
+          completedAt: '',
+          completedByUid: '',
+          completedByName: '',
+          tenantId: TENANT_ID,
+          createdBy: truncateStr(uid, 128),
+          updatedBy: truncateStr(uid, 128),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      try {
+        await wb.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `inter_sector_requests/${requestId}`);
+      }
+    },
+    [uid, realRole, interSectorRequests],
+  );
+
+  const fulfillInterSectorRequest = useCallback(
+    async (
+      request: InterSectorRequest,
+      input: {
+        qtyNow: number;
+        note?: string;
+        userName: string;
+      },
+    ): Promise<{ completed: boolean; fulfilledTotal: number }> => {
+      if (!uid) return { completed: false, fulfilledTotal: request.fulfilledQty };
+      const nowIso = new Date().toISOString();
+      const actorName = truncateStr(input.userName || 'Produção', 120);
+      const deltaQty = Math.max(1, Math.round(Number(input.qtyNow) || 0));
+      const cleanNote = truncateStr(input.note || '', 300);
+
+      const prevFulfilled = Math.max(0, Math.round(Number(request.fulfilledQty) || 0));
+      const requestedQty = Math.max(1, Math.round(Number(request.requestedQty) || 1));
+      const nextFulfilled = Math.min(requestedQty, prevFulfilled + deltaQty);
+      const isCompleted = nextFulfilled >= requestedQty;
+      const nextStatus: InterSectorRequestStatus = isCompleted ? 'concluido' : 'parcial';
+
+      const newLog: InterSectorRequestLogEntry = {
+        id: `islog_${Date.now().toString(36)}`,
+        at: nowIso,
+        qty: deltaQty,
+        note: cleanNote,
+        userUid: truncateStr(uid, 128),
+        userName: actorName,
+      };
+      const prevLogs = Array.isArray(request.logs) ? request.logs : [];
+      const nextLogs = [newLog, ...prevLogs].slice(0, 50);
+
+      const wb = writeBatch(db);
+      wb.update(doc(db, 'inter_sector_requests', request.id), {
+        fulfilledQty: nextFulfilled,
+        status: nextStatus,
+        logs: sanitizeFirestoreValue(nextLogs),
+        completedAt: isCompleted ? nowIso : '',
+        completedByUid: isCompleted ? truncateStr(uid, 128) : '',
+        completedByName: isCompleted ? actorName : '',
+        updatedBy: truncateStr(uid, 128),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (isCompleted) {
+        const targetItem = batchItems.find((it) => it.id === request.itemId);
+        if (targetItem) {
+          const prevOp = targetItem.sectorOperations?.[request.fromSector];
+          const prevStatus = prevOp?.status;
+          const prevOpLogs = Array.isArray(prevOp?.logs) ? prevOp.logs : [];
+          const releaseLog: SectorProductionLogEntry = {
+            id: `log_mp_${Date.now().toString(36)}`,
+            at: nowIso,
+            userUid: uid,
+            userName: actorName,
+            producedQty: 0,
+            reworkQty: 0,
+            scrapQty: 0,
+            reason: truncateStr(
+              `Matéria-prima entregue por ${request.toSectorLabel} (${nextFulfilled}/${requestedQty} pçs)${
+                cleanNote ? ` — ${cleanNote}` : ''
+              }`,
+              300,
+            ),
+            resultingStatus: prevStatus === 'aguardando_mp' ? 'na_fila' : prevStatus ?? 'na_fila',
+          };
+
+          const unlockedStatus: SectorOperationStatus =
+            !prevStatus || prevStatus === 'aguardando_mp' ? 'na_fila' : prevStatus;
+
+          const nextOp: SectorOperationState = {
+            status: unlockedStatus,
+            producedQty: Math.max(0, Number(prevOp?.producedQty) || 0),
+            reworkQty: Math.max(0, Number(prevOp?.reworkQty) || 0),
+            scrapQty: Math.max(0, Number(prevOp?.scrapQty) || 0),
+            missingMaterialNote: '',
+            missingMaterialSector: '',
+            missingMaterialSectorLabel: '',
+            missingMaterialQty: 0,
+            missingMaterialRequestId: '',
+            missingMaterialReportedAt: '',
+            missingMaterialReportedBy: '',
+            mpReleasedAt: nowIso,
+            mpReleasedBy: actorName,
+            mpReleasedFromSector: truncateStr(request.toSectorLabel, 64),
+            mpReleasedNote: truncateStr(cleanNote || request.missingDescription, 300),
+            occurrence: prevOp?.occurrence,
+            logs: [releaseLog, ...prevOpLogs].slice(0, 25),
+            updatedAt: nowIso,
+            updatedByUid: uid,
+            updatedByName: actorName,
+          };
+
+          const nextSectorOps: Partial<Record<ProductionSector, SectorOperationState>> = {
+            ...(targetItem.sectorOperations ?? {}),
+            [request.fromSector]: nextOp,
+          };
+
+          const nextStageProgress: Record<string, StageStatus> = {
+            ...(targetItem.stageProgress ?? {}),
+          };
+          const mappedStageStatus = sectorOpStatusToStageStatus(unlockedStatus);
+          for (const st of targetItem.routingStages ?? []) {
+            if (st.sector === request.fromSector) {
+              nextStageProgress[st.key] = mappedStageStatus;
+            }
+          }
+
+          wb.update(doc(db, 'batch_items', targetItem.id), {
+            sectorOperations: sanitizeFirestoreDoc(nextSectorOps as Record<string, unknown>),
+            stageProgress: nextStageProgress,
+            updatedBy: uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      try {
+        await wb.commit();
+        return { completed: isCompleted, fulfilledTotal: nextFulfilled };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `inter_sector_requests/${request.id}`);
+        return { completed: false, fulfilledTotal: prevFulfilled };
+      }
+    },
+    [uid, batchItems],
   );
 
   const logSectorProduction = useCallback(
@@ -2800,10 +3143,22 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         reworkQty: nextRework,
         scrapQty: nextScrap,
         missingMaterialNote: nextStatus === 'aguardando_mp' ? prev?.missingMaterialNote || '' : '',
+        missingMaterialSector:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialSector || '' : '',
+        missingMaterialSectorLabel:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialSectorLabel || '' : '',
+        missingMaterialQty:
+          nextStatus === 'aguardando_mp' ? Math.max(0, Number(prev?.missingMaterialQty) || 0) : 0,
+        missingMaterialRequestId:
+          nextStatus === 'aguardando_mp' ? prev?.missingMaterialRequestId || '' : '',
         missingMaterialReportedAt:
           nextStatus === 'aguardando_mp' ? prev?.missingMaterialReportedAt || '' : '',
         missingMaterialReportedBy:
           nextStatus === 'aguardando_mp' ? prev?.missingMaterialReportedBy || '' : '',
+        mpReleasedAt: '',
+        mpReleasedBy: '',
+        mpReleasedFromSector: '',
+        mpReleasedNote: '',
         occurrence: prev?.occurrence,
         logs: [logEntry, ...prevLogs].slice(0, 25),
         updatedAt: nowIso,
@@ -3045,6 +3400,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     calendarExceptions,
     teamVacations,
     sectorEmployees,
+    interSectorRequests,
     batchItems,
     productRoutings,
     goalSettings,
@@ -3081,6 +3437,8 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     updateItemMovementFlags,
     cancelOrderByNumber,
     updateSectorOperationStatus,
+    createInterSectorMaterialRequest,
+    fulfillInterSectorRequest,
     logSectorProduction,
     reportSectorOccurrence,
     resolveSectorOccurrence,

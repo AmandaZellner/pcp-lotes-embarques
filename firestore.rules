@@ -421,6 +421,56 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidInterSectorRequest(data) {
+      return data.keys().hasAll([
+        'itemId', 'isnItemLote', 'lote', 'pedido', 'produto', 'descricao', 'uf',
+        'productionDeadlineISO', 'shippingDeadlineISO',
+        'fromSector', 'fromSectorLabel', 'toSector', 'toSectorLabel',
+        'missingDescription', 'requestedQty', 'fulfilledQty', 'status', 'logs',
+        'requestedByUid', 'requestedByName', 'requestedAt',
+        'completedAt', 'completedByUid', 'completedByName',
+        'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'itemId', 'isnItemLote', 'lote', 'pedido', 'produto', 'descricao', 'uf',
+        'productionDeadlineISO', 'shippingDeadlineISO',
+        'fromSector', 'fromSectorLabel', 'toSector', 'toSectorLabel',
+        'missingDescription', 'requestedQty', 'fulfilledQty', 'status', 'logs',
+        'requestedByUid', 'requestedByName', 'requestedAt',
+        'completedAt', 'completedByUid', 'completedByName',
+        'tenantId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+      data.isnItemLote is string && data.isnItemLote.size() <= 64 &&
+      data.lote is string && data.lote.size() <= 32 &&
+      data.pedido is string && data.pedido.size() >= 1 && data.pedido.size() <= 64 &&
+      data.produto is string && data.produto.size() <= 64 &&
+      data.descricao is string && data.descricao.size() <= 240 &&
+      data.uf is string && data.uf.size() <= 8 &&
+      data.productionDeadlineISO is string && data.productionDeadlineISO.size() <= 24 &&
+      data.shippingDeadlineISO is string && data.shippingDeadlineISO.size() <= 24 &&
+      data.fromSector in ['marcenaria', 'tampos', 'montagem', 'pintura', 'tapecaria', 'expedicao', 'almoxarifado'] &&
+      data.fromSectorLabel is string && data.fromSectorLabel.size() >= 1 && data.fromSectorLabel.size() <= 64 &&
+      data.toSector is string && data.toSector.size() >= 1 && data.toSector.size() <= 64 &&
+      data.toSectorLabel is string && data.toSectorLabel.size() >= 1 && data.toSectorLabel.size() <= 64 &&
+      data.missingDescription is string && data.missingDescription.size() >= 1 && data.missingDescription.size() <= 400 &&
+      data.requestedQty is int && data.requestedQty >= 1 && data.requestedQty <= 100000 &&
+      data.fulfilledQty is int && data.fulfilledQty >= 0 && data.fulfilledQty <= 100000 &&
+      data.status in ['pendente', 'parcial', 'concluido'] &&
+      data.logs is list && data.logs.size() <= 50 &&
+      data.requestedByUid is string && data.requestedByUid.size() <= 128 &&
+      data.requestedByName is string && data.requestedByName.size() <= 120 &&
+      data.requestedAt is string && data.requestedAt.size() <= 40 &&
+      data.completedAt is string && data.completedAt.size() <= 40 &&
+      data.completedByUid is string && data.completedByUid.size() <= 128 &&
+      data.completedByName is string && data.completedByName.size() <= 120 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isTenantDocRead() {
       return resource == null || existing().tenantId == 'pcp_francobachot';
     }
@@ -506,6 +556,29 @@ service cloud.firestore {
           'name', 'sector', 'roleTitle', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isValidId(employeeId) && existing().tenantId == 'pcp_francobachot';
+    }
+
+    // 2D. Inter-Sector Material Pendencies / Occurrences (Ocorrências Intersetoriais de Matéria-Prima)
+    match /inter_sector_requests/{requestId} {
+      allow get: if isValidId(requestId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create: if isValidId(requestId) &&
+        isValidInterSectorRequest(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isValidInterSectorRequest(incoming()) &&
+        incoming().itemId == existing().itemId &&
+        incoming().fromSector == existing().fromSector &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'toSector', 'toSectorLabel', 'missingDescription', 'requestedQty',
+          'fulfilledQty', 'status', 'logs', 'productionDeadlineISO', 'shippingDeadlineISO',
+          'completedAt', 'completedByUid', 'completedByName', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(requestId) && existing().tenantId == 'pcp_francobachot';
     }
 
     // 3. Batch Items (Programação Geral — keyed by ISN Item Lote)

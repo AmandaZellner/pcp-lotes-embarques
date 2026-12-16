@@ -175,13 +175,65 @@ export interface SectorOperationState {
   reworkQty: number;
   scrapQty: number;
   missingMaterialNote?: string;
+  missingMaterialSector?: string;
+  missingMaterialSectorLabel?: string;
+  missingMaterialQty?: number;
+  missingMaterialRequestId?: string;
   missingMaterialReportedAt?: string;
   missingMaterialReportedBy?: string;
+  mpReleasedAt?: string;
+  mpReleasedBy?: string;
+  mpReleasedFromSector?: string;
+  mpReleasedNote?: string;
   occurrence?: SectorOccurrenceRecord;
   logs?: SectorProductionLogEntry[];
   updatedAt?: string;
   updatedByUid?: string;
   updatedByName?: string;
+}
+
+export type InterSectorRequestStatus = 'pendente' | 'parcial' | 'concluido';
+
+export interface InterSectorRequestLogEntry {
+  id: string;
+  at: string; // ISO datetime
+  qty: number;
+  note: string;
+  userUid: string;
+  userName: string;
+}
+
+export interface InterSectorRequest {
+  id: string;
+  itemId: string;
+  isnItemLote: string;
+  lote: string;
+  pedido: string;
+  produto: string;
+  descricao: string;
+  uf: string;
+  productionDeadlineISO: string;
+  shippingDeadlineISO: string;
+  fromSector: ProductionSector;
+  fromSectorLabel: string;
+  toSector: string;
+  toSectorLabel: string;
+  missingDescription: string;
+  requestedQty: number;
+  fulfilledQty: number;
+  status: InterSectorRequestStatus;
+  logs: InterSectorRequestLogEntry[];
+  requestedByUid: string;
+  requestedByName: string;
+  requestedAt: string; // ISO datetime
+  completedAt: string; // ISO datetime or ""
+  completedByUid: string;
+  completedByName: string;
+  tenantId: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
 }
 
 export interface RoutingStage {
@@ -846,14 +898,40 @@ export const SECTOR_OCCURRENCE_REASONS: Array<{
   { value: 'outro', label: 'Outro' },
 ];
 
-export const MISSING_MATERIAL_SUGGESTIONS: string[] = [
-  'Laminado AP',
-  'MDF',
-  'Cola',
-  'Fita de Borda',
-  'Compensado / Madeira',
-  'Ferragem / Insumo',
+export interface SupplyResponsibleSectorOption {
+  key: string;
+  label: string;
+  group: 'producao' | 'apoio';
+}
+
+export const SUPPLY_RESPONSIBLE_SECTORS: SupplyResponsibleSectorOption[] = [
+  { key: 'marcenaria', label: 'Marcenaria', group: 'producao' },
+  { key: 'usinagem', label: 'Usinagem', group: 'producao' },
+  { key: 'preparacao', label: 'Preparação', group: 'producao' },
+  { key: 'serraria_corte', label: 'Serraria / Corte', group: 'producao' },
+  { key: 'tampos', label: 'Tampos', group: 'producao' },
+  { key: 'montagem', label: 'Montagem', group: 'producao' },
+  { key: 'pintura', label: 'Retoque / Pintura', group: 'producao' },
+  { key: 'tapecaria', label: 'Tapeçaria', group: 'producao' },
+  { key: 'embalagem', label: 'Embalagem', group: 'producao' },
+  { key: 'expedicao', label: 'Expedição', group: 'producao' },
+  { key: 'almoxarifado', label: 'Almoxarifado', group: 'apoio' },
+  { key: 'compras_suprimentos', label: 'Compra / Suprimentos', group: 'apoio' },
+  { key: 'manutencao', label: 'Manutenção', group: 'apoio' },
+  { key: 'ferramentaria', label: 'Ferramentaria', group: 'apoio' },
+  { key: 'pcp_engenharia', label: 'PCP / Engenharia', group: 'apoio' },
 ];
+
+export function getSupplySectorLabel(sectorKey: string | undefined | null): string {
+  const key = String(sectorKey ?? '').trim();
+  if (!key) return 'Não definido';
+  const found = SUPPLY_RESPONSIBLE_SECTORS.find((s) => s.key === key);
+  if (found) return found.label;
+  if (key in PRODUCTION_SECTOR_LABELS) {
+    return PRODUCTION_SECTOR_LABELS[key as ProductionSector];
+  }
+  return key;
+}
 
 export function getActiveItemOccurrences(
   item?: BatchItem | null,
@@ -875,6 +953,10 @@ export function getActiveMissingMaterialAlerts(
 ): Array<{
   sector: ProductionSector;
   note: string;
+  responsibleSector?: string;
+  responsibleSectorLabel?: string;
+  missingQty?: number;
+  requestId?: string;
   reportedAt?: string;
   reportedBy?: string;
 }> {
@@ -882,6 +964,10 @@ export function getActiveMissingMaterialAlerts(
   const list: Array<{
     sector: ProductionSector;
     note: string;
+    responsibleSector?: string;
+    responsibleSectorLabel?: string;
+    missingQty?: number;
+    requestId?: string;
     reportedAt?: string;
     reportedBy?: string;
   }> = [];
@@ -892,6 +978,12 @@ export function getActiveMissingMaterialAlerts(
       list.push({
         sector: sec,
         note: op.missingMaterialNote?.trim() || 'Matéria-prima pendente',
+        responsibleSector: op.missingMaterialSector,
+        responsibleSectorLabel:
+          op.missingMaterialSectorLabel ||
+          (op.missingMaterialSector ? getSupplySectorLabel(op.missingMaterialSector) : undefined),
+        missingQty: op.missingMaterialQty,
+        requestId: op.missingMaterialRequestId,
         reportedAt: op.missingMaterialReportedAt,
         reportedBy: op.missingMaterialReportedBy,
       });

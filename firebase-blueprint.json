@@ -703,6 +703,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "InterSectorRequest": {
+      "title": "InterSectorRequest",
+      "description": "Real-time inter-sector missing material or supply pendency created when a sector marks an item as Aguardando Matéria-Prima, routed to a responsible sector and tracked through completion.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128 },
+        "isnItemLote": { "type": "string", "maxLength": 64 },
+        "lote": { "type": "string", "maxLength": 32 },
+        "pedido": { "type": "string", "maxLength": 64 },
+        "produto": { "type": "string", "maxLength": 64 },
+        "descricao": { "type": "string", "maxLength": 240 },
+        "uf": { "type": "string", "maxLength": 8 },
+        "productionDeadlineISO": { "type": "string", "maxLength": 24 },
+        "shippingDeadlineISO": { "type": "string", "maxLength": 24 },
+        "fromSector": {
+          "type": "string",
+          "enum": ["marcenaria", "tampos", "montagem", "pintura", "tapecaria", "expedicao", "almoxarifado"]
+        },
+        "fromSectorLabel": { "type": "string", "maxLength": 64 },
+        "toSector": { "type": "string", "maxLength": 64 },
+        "toSectorLabel": { "type": "string", "maxLength": 64 },
+        "missingDescription": { "type": "string", "maxLength": 400 },
+        "requestedQty": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "fulfilledQty": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "status": {
+          "type": "string",
+          "enum": ["pendente", "parcial", "concluido"]
+        },
+        "logs": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByName": { "type": "string", "maxLength": 120 },
+        "requestedAt": { "type": "string", "maxLength": 40 },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "completedByUid": { "type": "string", "maxLength": 128 },
+        "completedByName": { "type": "string", "maxLength": 120 },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "itemId",
+        "isnItemLote",
+        "lote",
+        "pedido",
+        "produto",
+        "descricao",
+        "uf",
+        "productionDeadlineISO",
+        "shippingDeadlineISO",
+        "fromSector",
+        "fromSectorLabel",
+        "toSector",
+        "toSectorLabel",
+        "missingDescription",
+        "requestedQty",
+        "fulfilledQty",
+        "status",
+        "logs",
+        "requestedByUid",
+        "requestedByName",
+        "requestedAt",
+        "completedAt",
+        "completedByUid",
+        "completedByName",
+        "tenantId",
+        "createdBy",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -725,6 +801,10 @@
     "/sector_employees/{employeeId}": {
       "schema": { "$ref": "#/entities/SectorEmployee" },
       "description": "Nominal employee roster per factory sector with optional role/function, managed exclusively by PCP."
+    },
+    "/inter_sector_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/InterSectorRequest" },
+      "description": "Real-time inter-sector missing material pendencies routed from requesting sector to responsible supplying/production sector."
     },
     "/batch_items/{itemId}": {
       "schema": { "$ref": "#/entities/BatchItem" },
