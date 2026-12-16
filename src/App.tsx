@@ -756,6 +756,7 @@ function WorkspaceShell() {
                 specialDeadlines={pcpData.specialDeadlines}
                 calendarExceptions={pcpData.calendarExceptions}
                 teamVacations={pcpData.teamVacations}
+                sectorEmployees={pcpData.sectorEmployees}
                 sectorHeadcounts={pcpData.sectorHeadcounts}
                 productRoutings={pcpData.productRoutings}
                 canManageCalendar={false}
@@ -1003,6 +1004,7 @@ function WorkspaceShell() {
                   specialDeadlines={pcpData.specialDeadlines}
                   calendarExceptions={pcpData.calendarExceptions}
                   teamVacations={pcpData.teamVacations}
+                  sectorEmployees={pcpData.sectorEmployees}
                   sectorHeadcounts={pcpData.sectorHeadcounts}
                   productRoutings={pcpData.productRoutings}
                   canManageCalendar={permissions.canManageCalendar}
@@ -1068,6 +1070,7 @@ function WorkspaceShell() {
                   batchItems={pcpData.batchItems}
                   calendarExceptions={pcpData.calendarExceptions}
                   teamVacations={pcpData.teamVacations}
+                  sectorEmployees={pcpData.sectorEmployees}
                   sectorHeadcounts={pcpData.sectorHeadcounts}
                   canManage={permissions.canManageCalendar}
                   loading={pcpData.loadingData}
@@ -1075,6 +1078,8 @@ function WorkspaceShell() {
                   onDeleteException={pcpData.deleteCalendarException}
                   onSaveTeamVacation={pcpData.saveTeamVacation}
                   onDeleteTeamVacation={pcpData.deleteTeamVacation}
+                  onSaveSectorEmployee={pcpData.saveSectorEmployee}
+                  onDeleteSectorEmployee={pcpData.deleteSectorEmployee}
                   onSaveSectorHeadcounts={pcpData.saveSectorHeadcounts}
                   onSeedExceptions={pcpData.seedDefaultCalendarExceptions}
                 />
@@ -1106,11 +1111,14 @@ function WorkspaceShell() {
         scopedSector={isSectorLeaderView ? effectiveSector : null}
         calendarExceptions={pcpData.calendarExceptions}
         teamVacations={pcpData.teamVacations}
+        sectorEmployees={pcpData.sectorEmployees}
         sectorHeadcounts={pcpData.sectorHeadcounts}
         onSaveException={pcpData.saveCalendarException}
         onDeleteException={pcpData.deleteCalendarException}
         onSaveTeamVacation={pcpData.saveTeamVacation}
         onDeleteTeamVacation={pcpData.deleteTeamVacation}
+        onSaveSectorEmployee={pcpData.saveSectorEmployee}
+        onDeleteSectorEmployee={pcpData.deleteSectorEmployee}
         onSaveSectorHeadcounts={pcpData.saveSectorHeadcounts}
         initialTab={calendarModalTab}
       />

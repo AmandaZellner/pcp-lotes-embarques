@@ -666,6 +666,45 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SectorEmployee": {
+      "title": "SectorEmployee",
+      "description": "Nominal employee roster entry linked to a Franco Bachot sector with optional job role/function, managed exclusively by PCP.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Employee full name"
+        },
+        "sector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Standard Franco Bachot sector key or custom sector name"
+        },
+        "roleTitle": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional job function / role (e.g. Operador de Coladeira, Montador, Lixador, Líder)"
+        },
+        "tenantId": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "sector",
+        "roleTitle",
+        "tenantId",
+        "createdBy",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -684,6 +723,10 @@
     "/team_vacations/{vacationId}": {
       "schema": { "$ref": "#/entities/TeamVacation" },
       "description": "Collective, sector-wide, and individual team vacations managed by PCP."
+    },
+    "/sector_employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/SectorEmployee" },
+      "description": "Nominal employee roster per factory sector with optional role/function, managed exclusively by PCP."
     },
     "/batch_items/{itemId}": {
       "schema": { "$ref": "#/entities/BatchItem" },

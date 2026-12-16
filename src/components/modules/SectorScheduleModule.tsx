@@ -1116,7 +1116,7 @@ export function SectorScheduleModule({
       list.push({
         id: 'overdue',
         blockNumber: 0,
-        title: 'BLOCO 0 · ATRASADOS / PENDÊNCIAS ANTERIORES',
+        title: 'ATRASADOS / PENDÊNCIAS ANTERIORES',
         subtitle:
           'Pedidos de semanas anteriores ainda pendentes no setor — executar com prioridade máxima.',
         isOverdueBlock: true,
@@ -1136,7 +1136,7 @@ export function SectorScheduleModule({
       {
         wave: 1,
         blockNumber: 1,
-        title: 'BLOCO 1 · ONDA 1 — Embarque Segunda',
+        title: 'SEQUÊNCIA 1 — Embarque Segunda',
         subtitle:
           'Itens com Tapeçaria no topo · Entrega Turbo / Antecipados · SP + Norte/Redespacho (AC, AM, AP, PA, RO, RR, TO)',
         rows: wave1Rows,
@@ -1144,14 +1144,14 @@ export function SectorScheduleModule({
       {
         wave: 2,
         blockNumber: 2,
-        title: 'BLOCO 2 · ONDA 2 — Embarque Terça',
+        title: 'SEQUÊNCIA 2 — Embarque Terça',
         subtitle: 'Itens com Tapeçaria no topo · Região Sul (PR, RS, SC)',
         rows: wave2Rows,
       },
       {
         wave: 3,
         blockNumber: 3,
-        title: 'BLOCO 3 · ONDA 3 — Embarque Quinta',
+        title: 'SEQUÊNCIA 3 — Embarque Quinta',
         subtitle:
           'Itens com Tapeçaria no topo · Sudeste (ES, MG, RJ), Centro-Oeste (DF, GO, MT, MS) e Nordeste',
         rows: wave3Rows,
@@ -1700,17 +1700,17 @@ export function SectorScheduleModule({
               align="left"
             />
 
-            {/* Wave Filter */}
+            {/* Sequence Filter */}
             <select
               value={waveFilter}
               onChange={(e) => setWaveFilter(e.target.value as typeof waveFilter)}
-              aria-label="Filtrar por onda"
+              aria-label="Filtrar por sequência"
               className="h-8 px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
             >
-              <option value="ALL">Ondas: Todas</option>
-              <option value="1">Onda 1 - Segunda</option>
-              <option value="2">Onda 2 - Terça</option>
-              <option value="3">Onda 3 - Quinta</option>
+              <option value="ALL">Sequências: Todas</option>
+              <option value="1">Sequência 1 - Segunda</option>
+              <option value="2">Sequência 2 - Terça</option>
+              <option value="3">Sequência 3 - Quinta</option>
             </select>
 
             {/* Quick Search */}

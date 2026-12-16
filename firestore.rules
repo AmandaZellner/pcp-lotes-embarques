@@ -167,6 +167,25 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidSectorEmployee(data) {
+      return data.keys().hasAll([
+        'name', 'sector', 'roleTitle', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'name', 'sector', 'roleTitle', 'tenantId',
+        'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 64 &&
+      data.roleTitle is string && data.roleTitle.size() <= 100 &&
+      data.tenantId == 'pcp_francobachot' &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidBadges(badges) {
       return badges is list &&
         badges.size() <= 10 &&
@@ -468,6 +487,25 @@ service cloud.firestore {
           'notes', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isValidId(vacationId) && existing().tenantId == 'pcp_francobachot';
+    }
+
+    // 2C. Sector Employees Roster (Cadastro Nominal de Funcionários por Setor — Exclusivo PCP)
+    match /sector_employees/{employeeId} {
+      allow get: if isValidId(employeeId) && isTenantDocRead();
+      allow list: if existing().tenantId == 'pcp_francobachot';
+      allow create: if isValidId(employeeId) &&
+        isValidSectorEmployee(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(employeeId) &&
+        isValidSectorEmployee(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'sector', 'roleTitle', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(employeeId) && existing().tenantId == 'pcp_francobachot';
     }
 
     // 3. Batch Items (Programação Geral — keyed by ISN Item Lote)

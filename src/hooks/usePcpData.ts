@@ -39,6 +39,7 @@ import {
   type QueueStatus,
   type RoleDirectoryEntry,
   type RoutingStage,
+  type SectorEmployee,
   type SectorHeadcountMap,
   type SectorOccurrenceReason,
   type SectorOperationState,
@@ -371,6 +372,13 @@ export interface TeamVacationInput {
   notes: string;
 }
 
+export interface SectorEmployeeInput {
+  id?: string;
+  name: string;
+  sector: CalendarScope;
+  roleTitle: string;
+}
+
 export interface SpecialDeadlineInput {
   id?: string;
   batchCode: string;
@@ -388,6 +396,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const [specialDeadlines, setSpecialDeadlines] = useState<BatchSpecialDeadline[]>([]);
   const [calendarExceptions, setCalendarExceptions] = useState<FactoryCalendarException[]>([]);
   const [teamVacations, setTeamVacations] = useState<TeamVacationRecord[]>([]);
+  const [sectorEmployees, setSectorEmployees] = useState<SectorEmployee[]>([]);
   const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
   const [productRoutings, setProductRoutings] = useState<ProductRouting[]>([]);
   const [goalSettings, setGoalSettings] = useState<PcpGoalSettings>(readCachedGoalSettings);
@@ -404,6 +413,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       setSpecialDeadlines([]);
       setCalendarExceptions([]);
       setTeamVacations([]);
+      setSectorEmployees([]);
       setBatchItems([]);
       setProductRoutings([]);
       setUserProfiles([]);
@@ -493,6 +503,27 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       },
       (err) => {
         console.warn('[Calendar] Falha ao ouvir team_vacations:', err);
+      },
+    );
+
+    const qEmployees = query(
+      collection(db, 'sector_employees'),
+      where('tenantId', '==', TENANT_ID),
+    );
+    const unsubEmployees = onSnapshot(
+      qEmployees,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SectorEmployee, 'id'>) }))
+          .sort(
+            (a, b) =>
+              a.sector.localeCompare(b.sector, 'pt-BR') ||
+              a.name.localeCompare(b.name, 'pt-BR'),
+          );
+        setSectorEmployees(list);
+      },
+      (err) => {
+        console.warn('[Calendar] Falha ao ouvir sector_employees:', err);
       },
     );
 
@@ -599,6 +630,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       unsubDeadlines();
       unsubCal();
       unsubVacations();
+      unsubEmployees();
       unsubItems();
       unsubRoutings();
       unsubSettings();
@@ -1287,6 +1319,67 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         await deleteDoc(doc(db, 'factory_calendar', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `factory_calendar/${id}`);
+      }
+    },
+    [uid, realRole],
+  );
+
+  const saveSectorEmployee = useCallback(
+    async (input: SectorEmployeeInput) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem cadastrar ou editar funcionários dos setores.');
+      }
+      const cleanName = truncateStr(input.name, 120);
+      const cleanSector = truncateStr(input.sector, 64) as CalendarScope;
+      const cleanRole = truncateStr(input.roleTitle ?? '', 100);
+      if (!cleanName || !cleanSector) {
+        throw new Error('Informe o nome do funcionário e o setor.');
+      }
+      const docId = input.id
+        ? sanitizeDocId(input.id)
+        : sanitizeDocId(`emp_${cleanSector}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+      const ref = doc(db, 'sector_employees', docId);
+      const existing = sectorEmployees.find((e) => e.id === docId);
+
+      const baseFields = {
+        name: cleanName,
+        sector: cleanSector,
+        roleTitle: cleanRole,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        if (existing) {
+          await updateDoc(ref, baseFields);
+        } else {
+          await setDoc(ref, {
+            ...baseFields,
+            tenantId: TENANT_ID,
+            createdBy: uid,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `sector_employees/${docId}`,
+        );
+      }
+    },
+    [uid, realRole, sectorEmployees],
+  );
+
+  const deleteSectorEmployee = useCallback(
+    async (employeeId: string) => {
+      if (!uid || realRole !== 'admin_pcp') {
+        throw new Error('Somente perfis PCP podem remover funcionários do quadro.');
+      }
+      try {
+        await deleteDoc(doc(db, 'sector_employees', employeeId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `sector_employees/${employeeId}`);
       }
     },
     [uid, realRole],
@@ -2943,6 +3036,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     specialDeadlines,
     calendarExceptions,
     teamVacations,
+    sectorEmployees,
     batchItems,
     productRoutings,
     goalSettings,
@@ -2952,6 +3046,8 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     loadingData,
     saveGoalSettings,
     saveSectorHeadcounts,
+    saveSectorEmployee,
+    deleteSectorEmployee,
     saveBatch,
     updateBatchRealized,
     deleteBatch,

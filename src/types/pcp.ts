@@ -255,6 +255,18 @@ export interface TeamVacationRecord {
   updatedAt?: Timestamp;
 }
 
+export interface SectorEmployee {
+  id: string;
+  name: string; // Nome completo do funcionário (1..120)
+  sector: CalendarScope; // Setor vinculado (padrão ou personalizado)
+  roleTitle: string; // Função / Cargo opcional (0..100)
+  tenantId: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export const CUSTOM_SECTOR_SENTINEL = '__custom_sector__';
 export const CUSTOM_SECTOR_OPTION_LABEL = '+ Outro setor (digitar)...';
 

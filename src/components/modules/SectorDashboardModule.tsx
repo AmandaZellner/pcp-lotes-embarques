@@ -27,6 +27,7 @@ import type {
   ProductionSector,
   ProductRouting,
   RoutingStage,
+  SectorEmployee,
   SectorHeadcountMap,
   TeamVacationRecord,
 } from '../../types/pcp';
@@ -60,6 +61,15 @@ import {
   type ComputedBatchMetrics,
 } from '../../utils/pcpEngine';
 
+function normalizeEmployeeKey(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
 type PeriodFilterMode = 'month' | 'week' | 'all';
 
 interface SectorDashboardModuleProps {
@@ -70,6 +80,7 @@ interface SectorDashboardModuleProps {
   specialDeadlines: BatchSpecialDeadline[];
   calendarExceptions: FactoryCalendarException[];
   teamVacations: TeamVacationRecord[];
+  sectorEmployees?: SectorEmployee[];
   sectorHeadcounts?: SectorHeadcountMap;
   productRoutings: ProductRouting[];
   canManageCalendar: boolean;
@@ -233,6 +244,7 @@ export function SectorDashboardModule({
   specialDeadlines,
   calendarExceptions,
   teamVacations,
+  sectorEmployees = [],
   sectorHeadcounts = {},
   productRoutings,
   canManageCalendar,
@@ -575,9 +587,21 @@ export function SectorDashboardModule({
     [periodBounds, teamVacations, calendarExceptions, sector],
   );
 
-  // Real-time workforce status (active vs total headcount + preventive 15-day upcoming vacations alert)
+  // Real-time workforce status (nominal roster + active vs total headcount + preventive 15-day upcoming vacations alert)
   const workforceStatus = useMemo(() => {
-    const totalHeadcount = Math.max(0, Math.round(Number(sectorHeadcounts?.[sector]) || 0));
+    const sectorRoster = sectorEmployees.filter((emp) => emp.sector === sector);
+    const roleByNormName = new Map<string, string>();
+    for (const emp of sectorRoster) {
+      const key = normalizeEmployeeKey(emp.name);
+      if (key && emp.roleTitle.trim()) {
+        roleByNormName.set(key, emp.roleTitle.trim());
+      }
+    }
+
+    const totalHeadcount =
+      sectorRoster.length > 0
+        ? sectorRoster.length
+        : Math.max(0, Math.round(Number(sectorHeadcounts?.[sector]) || 0));
 
     const collectiveStopToday =
       calendarExceptions.some(
@@ -603,11 +627,15 @@ export function SectorDashboardModule({
         v.startDate <= today &&
         v.endDate >= today
       ) {
-        const key = v.employeeName.trim().toUpperCase() || v.id;
+        const key = normalizeEmployeeKey(v.employeeName) || v.id;
         if (!activeTodayMap.has(key)) activeTodayMap.set(key, v);
       }
     }
-    const activeIndividualToday = Array.from(activeTodayMap.values());
+    const activeIndividualToday = Array.from(activeTodayMap.values()).map((v) => ({
+      ...v,
+      roleTitle: roleByNormName.get(normalizeEmployeeKey(v.employeeName)) ?? '',
+    }));
+
     const onVacationNow = collectiveStopToday
       ? totalHeadcount > 0
         ? totalHeadcount
@@ -678,7 +706,12 @@ export function SectorDashboardModule({
     if (groupedUpcoming.length > 0) {
       const first = groupedUpcoming[0];
       const count = first.records.length;
-      const names = first.records.map((r) => r.employeeName).join(', ');
+      const names = first.records
+        .map((r) => {
+          const role = roleByNormName.get(normalizeEmployeeKey(r.employeeName));
+          return role ? `${r.employeeName} (${role})` : r.employeeName;
+        })
+        .join(', ');
       preventiveHeadline = `Próximas férias: ${count} ${
         count === 1 ? 'funcionário sai' : 'funcionários saem'
       } em ${formatBRDate(first.startDate)}`;
@@ -703,7 +736,7 @@ export function SectorDashboardModule({
       preventiveHeadline,
       preventiveDetails,
     };
-  }, [sectorHeadcounts, sector, calendarExceptions, teamVacations, today]);
+  }, [sectorEmployees, sectorHeadcounts, sector, calendarExceptions, teamVacations, today]);
 
   // Aggregate daily production logs within periodBounds (across ALL projectedItems so production logged inside this period counts even if the batch ships next month)
   const dailyProductionMap = useMemo(() => {
@@ -1137,7 +1170,11 @@ export function SectorDashboardModule({
                 Em férias hoje:{' '}
                 <span className="text-slate-700 font-medium">
                   {workforceStatus.activeIndividualToday
-                    .map((v) => `${v.employeeName} (até ${formatBRShortDate(v.endDate)})`)
+                    .map((v) =>
+                      v.roleTitle
+                        ? `${v.employeeName} (${v.roleTitle} · até ${formatBRShortDate(v.endDate)})`
+                        : `${v.employeeName} (até ${formatBRShortDate(v.endDate)})`,
+                    )
                     .join(', ')}
                 </span>
               </div>

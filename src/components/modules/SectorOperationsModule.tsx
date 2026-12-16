@@ -803,7 +803,7 @@ export function SectorOperationsModule({
     if (visibleOverdue.length > 0) {
       list.push({
         id: 'overdue',
-        title: 'BLOCO 0 · ATRASADOS / PENDÊNCIAS ANTERIORES',
+        title: 'ATRASADOS / PENDÊNCIAS ANTERIORES',
         subtitle:
           'Pedidos com prazo fabril vencido no setor — prioridade máxima de execução.',
         wave: 'overdue',
@@ -816,17 +816,17 @@ export function SectorOperationsModule({
     const waveDefs: Array<{ wave: PriorityWave; title: string; subtitle: string }> = [
       {
         wave: 1,
-        title: 'BLOCO 1 · ONDA 1 — Embarque Segunda',
+        title: 'SEQUÊNCIA 1 — Embarque Segunda',
         subtitle: 'Tapeçaria priorizada no topo · Entrega Turbo / Antecipados · SP + Norte/Redespacho',
       },
       {
         wave: 2,
-        title: 'BLOCO 2 · ONDA 2 — Embarque Terça',
+        title: 'SEQUÊNCIA 2 — Embarque Terça',
         subtitle: 'Tapeçaria priorizada no topo · Região Sul (PR, RS, SC)',
       },
       {
         wave: 3,
-        title: 'BLOCO 3 · ONDA 3 — Embarque Quinta',
+        title: 'SEQUÊNCIA 3 — Embarque Quinta',
         subtitle: 'Tapeçaria priorizada no topo · Sudeste (ES, MG, RJ), Centro-Oeste e Nordeste',
       },
     ];
@@ -850,7 +850,7 @@ export function SectorOperationsModule({
       list.push({
         id: 'wave_0',
         title: 'SEM UF DEFINIDA — Conferir Destino',
-        subtitle: 'Pedidos sem UF definida para classificação de onda',
+        subtitle: 'Pedidos sem UF definida para classificação de sequência',
         wave: 0,
         isOverdueBlock: false,
         rows: sorted,

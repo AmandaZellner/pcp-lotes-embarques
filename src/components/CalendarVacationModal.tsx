@@ -4,10 +4,12 @@ import {
   Building2,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Pencil,
   Plus,
-  Save,
   Trash2,
+  UserPlus,
   UserRound,
   Users,
   X,
@@ -17,6 +19,7 @@ import type {
   CalendarScope,
   FactoryCalendarException,
   ProductionSector,
+  SectorEmployee,
   SectorHeadcountMap,
   TeamVacationRecord,
 } from '../types/pcp';
@@ -27,16 +30,30 @@ import {
   PRODUCTION_SECTORS,
 } from '../types/pcp';
 import { CalendarSectorSelect } from './CalendarSectorSelect';
-import type { CalendarExceptionInput, TeamVacationInput } from '../hooks/usePcpData';
+import type {
+  CalendarExceptionInput,
+  SectorEmployeeInput,
+  TeamVacationInput,
+} from '../hooks/usePcpData';
 import {
   buildCalendarWeightMap,
   computeWorkdaysInRange,
   formatBRDate,
+  formatBRShortDate,
   formatDecimal,
   getActiveVacationsInRange,
   getMonthDateBounds,
   todayISO,
 } from '../utils/pcpEngine';
+
+function normalizeEmployeeKey(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
 
 interface CalendarVacationModalProps {
   open: boolean;
@@ -45,11 +62,14 @@ interface CalendarVacationModalProps {
   scopedSector?: ProductionSector | null;
   calendarExceptions: FactoryCalendarException[];
   teamVacations: TeamVacationRecord[];
+  sectorEmployees?: SectorEmployee[];
   sectorHeadcounts?: SectorHeadcountMap;
   onSaveException: (input: CalendarExceptionInput) => Promise<void>;
   onDeleteException: (id: string) => Promise<void>;
   onSaveTeamVacation: (input: TeamVacationInput) => Promise<void>;
   onDeleteTeamVacation: (id: string) => Promise<void>;
+  onSaveSectorEmployee?: (input: SectorEmployeeInput) => Promise<void>;
+  onDeleteSectorEmployee?: (employeeId: string) => Promise<void>;
   onSaveSectorHeadcounts?: (next: SectorHeadcountMap) => Promise<void>;
   initialTab?: 'holidays' | 'vacations' | 'headcount';
 }
@@ -84,6 +104,12 @@ const EMPTY_VACATION: TeamVacationInput = {
   notes: '',
 };
 
+const EMPTY_EMPLOYEE: SectorEmployeeInput = {
+  name: '',
+  sector: 'tampos',
+  roleTitle: '',
+};
+
 export function CalendarVacationModal({
   open,
   onClose,
@@ -91,12 +117,14 @@ export function CalendarVacationModal({
   scopedSector = null,
   calendarExceptions,
   teamVacations,
+  sectorEmployees = [],
   sectorHeadcounts = {},
   onSaveException,
   onDeleteException,
   onSaveTeamVacation,
   onDeleteTeamVacation,
-  onSaveSectorHeadcounts,
+  onSaveSectorEmployee,
+  onDeleteSectorEmployee,
   initialTab = 'holidays',
 }: CalendarVacationModalProps) {
   const [activeSubTab, setActiveSubTab] = useState<'holidays' | 'vacations' | 'headcount'>(
@@ -105,20 +133,18 @@ export function CalendarVacationModal({
   const [exForm, setExForm] = useState<CalendarExceptionInput>(EMPTY_EXCEPTION);
   const [vacLaunchMode, setVacLaunchMode] = useState<VacationLaunchMode>('employee');
   const [vacForm, setVacForm] = useState<TeamVacationInput>(EMPTY_VACATION);
-  const [headcountDraft, setHeadcountDraft] = useState<SectorHeadcountMap>(sectorHeadcounts);
-  const [headcountSavedMsg, setHeadcountSavedMsg] = useState<string | null>(null);
+  const [empForm, setEmpForm] = useState<SectorEmployeeInput>(EMPTY_EMPLOYEE);
+  const [rosterSectorFilter, setRosterSectorFilter] = useState<string>('ALL');
+  const [expandedSectors, setExpandedSectors] = useState<Record<string, boolean>>({});
+  const [empSavedMsg, setEmpSavedMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    setHeadcountDraft(sectorHeadcounts);
-  }, [sectorHeadcounts, open]);
 
   useEffect(() => {
     if (open) {
       setActiveSubTab(initialTab === 'headcount' && !canManage ? 'holidays' : initialTab);
       setErrorMsg(null);
-      setHeadcountSavedMsg(null);
+      setEmpSavedMsg(null);
     }
   }, [open, initialTab, canManage]);
 
@@ -140,18 +166,37 @@ export function CalendarVacationModal({
     );
   }, [teamVacations, scopedSector]);
 
+  // Registered employees sorted with currently selected vacation sector first
+  const rosterSortedForVacation = useMemo(() => {
+    const selectedSec = vacForm.sector === 'fabrica_geral' ? '' : vacForm.sector;
+    return [...sectorEmployees].sort((a, b) => {
+      const aMatch = selectedSec && a.sector === selectedSec ? 0 : 1;
+      const bMatch = selectedSec && b.sector === selectedSec ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      const secCmp = getCalendarScopeLabel(a.sector).localeCompare(
+        getCalendarScopeLabel(b.sector),
+        'pt-BR',
+      );
+      if (secCmp !== 0) return secCmp;
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+  }, [sectorEmployees, vacForm.sector]);
+
   // Previously registered employee names for quick autocomplete in "Férias por Funcionário"
   const knownEmployeeNames = useMemo(() => {
     const set = new Set<string>();
+    for (const emp of sectorEmployees) {
+      if (emp.name.trim()) set.add(emp.name.trim());
+    }
     for (const v of teamVacations) {
       if (v.kind === 'individual' && v.employeeName.trim()) {
         set.add(v.employeeName.trim());
       }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [teamVacations]);
+  }, [sectorEmployees, teamVacations]);
 
-  // Previously saved custom sectors across holidays & vacations for 1-click reuse
+  // Previously saved custom sectors across holidays, vacations & employee roster for 1-click reuse
   const savedCustomSectors = useMemo(() => {
     const set = new Set<string>();
     for (const ex of calendarExceptions) {
@@ -162,8 +207,12 @@ export function CalendarVacationModal({
       const sc = String(v.sector || '').trim();
       if (sc && !isStandardCalendarScope(sc)) set.add(sc);
     }
+    for (const emp of sectorEmployees) {
+      const sc = String(emp.sector || '').trim();
+      if (sc && !isStandardCalendarScope(sc)) set.add(sc);
+    }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [calendarExceptions, teamVacations]);
+  }, [calendarExceptions, teamVacations, sectorEmployees]);
 
   const monthSummary = useMemo(() => {
     const [yStr, mStr] = today.split('-');
@@ -189,55 +238,166 @@ export function CalendarVacationModal({
     };
   }, [today, visibleCalendarExceptions, visibleTeamVacations, scopedSector]);
 
-  const todayOnVacationBySector = useMemo(() => {
-    const map: Record<string, { individualCount: number; collectiveStop: boolean }> = {};
-    for (const sec of PRODUCTION_SECTORS) {
+  // Consolidated per-sector nominal roster + cross-referenced vacations today
+  const rosterSectorGroups = useMemo(() => {
+    const sectorOrder: string[] = [...PRODUCTION_SECTORS];
+    const extraSectors = new Set<string>();
+    for (const emp of sectorEmployees) {
+      if (emp.sector && !sectorOrder.includes(emp.sector)) {
+        extraSectors.add(emp.sector);
+      }
+    }
+    const allSectorKeys = [
+      ...sectorOrder,
+      ...Array.from(extraSectors).sort((a, b) =>
+        getCalendarScopeLabel(a).localeCompare(getCalendarScopeLabel(b), 'pt-BR'),
+      ),
+    ];
+
+    return allSectorKeys.map((secKey) => {
+      const employees = sectorEmployees
+        .filter((e) => e.sector === secKey)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
       const collectiveStop =
         calendarExceptions.some(
           (ex) =>
             ex.type === 'ferias_coletivas' &&
-            (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sec) &&
+            (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === secKey) &&
             ex.date <= today &&
             (ex.endDate || ex.date) >= today,
         ) ||
         teamVacations.some(
           (v) =>
             v.kind !== 'individual' &&
-            (v.sector === 'fabrica_geral' || v.sector === sec) &&
+            (v.sector === 'fabrica_geral' || v.sector === secKey) &&
             v.startDate <= today &&
             v.endDate >= today,
         );
-      const uniqueNames = new Set<string>();
+
+      const vacTodayByNormName = new Map<string, TeamVacationRecord>();
       for (const v of teamVacations) {
         if (
           v.kind === 'individual' &&
-          v.sector === sec &&
+          v.sector === secKey &&
           v.startDate <= today &&
           v.endDate >= today
         ) {
-          uniqueNames.add(v.employeeName.trim().toUpperCase() || v.id);
+          const normKey = normalizeEmployeeKey(v.employeeName) || v.id;
+          if (!vacTodayByNormName.has(normKey)) {
+            vacTodayByNormName.set(normKey, v);
+          }
         }
       }
-      map[sec] = { individualCount: uniqueNames.size, collectiveStop };
-    }
-    return map;
-  }, [calendarExceptions, teamVacations, today]);
+
+      const matchedVacKeys = new Set<string>();
+      const employeeRows = employees.map((emp) => {
+        const norm = normalizeEmployeeKey(emp.name);
+        const activeVac = vacTodayByNormName.get(norm) ?? null;
+        if (activeVac) matchedVacKeys.add(norm);
+        return {
+          employee: emp,
+          activeVac,
+          isOnVacation: collectiveStop || Boolean(activeVac),
+        };
+      });
+
+      const adHocOnVacCount = Array.from(vacTodayByNormName.keys()).filter(
+        (k) => !matchedVacKeys.has(k),
+      ).length;
+
+      const legacyHeadcount = Math.max(0, Math.round(Number(sectorHeadcounts?.[secKey]) || 0));
+      const totalCount = employees.length > 0 ? employees.length : legacyHeadcount;
+      const isLegacyFallback = employees.length === 0 && legacyHeadcount > 0;
+      const onVacCount = collectiveStop
+        ? totalCount
+        : employeeRows.filter((r) => r.isOnVacation).length + adHocOnVacCount;
+      const activeCount = totalCount > 0 ? Math.max(0, totalCount - onVacCount) : 0;
+
+      return {
+        sectorKey: secKey,
+        sectorLabel: getCalendarScopeLabel(secKey),
+        employees,
+        employeeRows,
+        totalCount,
+        isLegacyFallback,
+        collectiveStop,
+        onVacCount,
+        activeCount,
+      };
+    });
+  }, [sectorEmployees, calendarExceptions, teamVacations, sectorHeadcounts, today]);
+
+  const filteredRosterGroups = useMemo(() => {
+    if (rosterSectorFilter === 'ALL') return rosterSectorGroups;
+    return rosterSectorGroups.filter((g) => g.sectorKey === rosterSectorFilter);
+  }, [rosterSectorGroups, rosterSectorFilter]);
+
+  const rosterTotals = useMemo(() => {
+    const sectorsWithEmployees = rosterSectorGroups.filter((g) => g.employees.length > 0).length;
+    const totalRegistered = sectorEmployees.length;
+    const totalOnVacToday = rosterSectorGroups.reduce((acc, g) => acc + g.onVacCount, 0);
+    return { sectorsWithEmployees, totalRegistered, totalOnVacToday };
+  }, [rosterSectorGroups, sectorEmployees.length]);
 
   if (!open) return null;
 
-  const handleSaveHeadcounts = async (e: React.FormEvent) => {
+  const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage || !onSaveSectorHeadcounts) return;
+    if (!canManage || !onSaveSectorEmployee) return;
     setErrorMsg(null);
-    setHeadcountSavedMsg(null);
+    setEmpSavedMsg(null);
+
+    const cleanName = empForm.name.trim();
+    const cleanSector = String(empForm.sector || '').trim();
+    if (!cleanName) {
+      setErrorMsg('Informe o nome do funcionário.');
+      return;
+    }
+    if (!cleanSector) {
+      setErrorMsg('Selecione ou informe o setor do funcionário.');
+      return;
+    }
+
     setSaving(true);
     try {
-      await onSaveSectorHeadcounts(headcountDraft);
-      setHeadcountSavedMsg('Quadro de funcionários salvo e sincronizado com os dashboards dos setores.');
+      const wasEdit = Boolean(empForm.id);
+      await onSaveSectorEmployee({
+        id: empForm.id,
+        name: cleanName,
+        sector: cleanSector as CalendarScope,
+        roleTitle: (empForm.roleTitle ?? '').trim(),
+      });
+      setExpandedSectors((prev) => ({ ...prev, [cleanSector]: true }));
+      setEmpForm({
+        name: '',
+        sector: cleanSector as CalendarScope,
+        roleTitle: '',
+      });
+      setEmpSavedMsg(
+        wasEdit
+          ? `Cadastro de ${cleanName} atualizado com sucesso.`
+          : `${cleanName} adicionado ao setor ${getCalendarScopeLabel(cleanSector)}.`,
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao salvar quadro de funcionários.');
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao salvar funcionário.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteEmployee = async (emp: SectorEmployee) => {
+    if (!canManage || !onDeleteSectorEmployee) return;
+    setErrorMsg(null);
+    setEmpSavedMsg(null);
+    try {
+      await onDeleteSectorEmployee(emp.id);
+      if (empForm.id === emp.id) {
+        setEmpForm({ ...EMPTY_EMPLOYEE, sector: emp.sector });
+      }
+      setEmpSavedMsg(`${emp.name} removido do quadro do setor ${getCalendarScopeLabel(emp.sector)}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao remover funcionário.');
     }
   };
 
@@ -453,13 +613,13 @@ export function CalendarVacationModal({
               <Users className="w-3.5 h-3.5" />
               Férias ({visibleTeamVacations.length})
             </button>
-            {canManage && onSaveSectorHeadcounts && (
+            {canManage && onSaveSectorEmployee && (
               <button
                 type="button"
                 onClick={() => {
                   setActiveSubTab('headcount');
                   setErrorMsg(null);
-                  setHeadcountSavedMsg(null);
+                  setEmpSavedMsg(null);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded cursor-pointer ${
                   activeSubTab === 'headcount'
@@ -468,7 +628,7 @@ export function CalendarVacationModal({
                 }`}
               >
                 <UserRound className="w-3.5 h-3.5" />
-                Quadro por Setor
+                Quadro por Setor ({sectorEmployees.length})
               </button>
             )}
           </div>
@@ -812,6 +972,47 @@ export function CalendarVacationModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {vacLaunchMode === 'employee' ? (
                       <>
+                        {rosterSortedForVacation.length > 0 && (
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Selecionar Colaborador Cadastrado (Quadro por Setor)
+                            </label>
+                            <select
+                              value={
+                                sectorEmployees.find(
+                                  (emp) =>
+                                    normalizeEmployeeKey(emp.name) ===
+                                      normalizeEmployeeKey(vacForm.employeeName) &&
+                                    emp.sector === vacForm.sector,
+                                )?.id ?? ''
+                              }
+                              onChange={(e) => {
+                                const emp = sectorEmployees.find((x) => x.id === e.target.value);
+                                if (!emp) return;
+                                setVacForm((prev) => ({
+                                  ...prev,
+                                  kind: 'individual',
+                                  employeeName: emp.name,
+                                  sector: emp.sector,
+                                }));
+                              }}
+                              aria-label="Selecionar colaborador cadastrado no quadro por setor"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                            >
+                              <option value="">
+                                — Escolha um colaborador do quadro (preenche nome e setor automaticamente) ou digite abaixo —
+                              </option>
+                              {rosterSortedForVacation.map((emp) => (
+                                <option key={emp.id} value={emp.id}>
+                                  {emp.name}
+                                  {emp.roleTitle ? ` (${emp.roleTitle})` : ''} —{' '}
+                                  {getCalendarScopeLabel(emp.sector)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
                             Nome do Funcionário *
@@ -1039,106 +1240,336 @@ export function CalendarVacationModal({
               </div>
             </>
           ) : (
-            <form onSubmit={handleSaveHeadcounts} className="space-y-4">
-              <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-                  Quadro Total de Funcionários por Setor (Mão de Obra Base)
-                </h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Defina o total de colaboradores ativos de cada setor. O Dashboard do Setor desconta automaticamente os colaboradores em férias hoje e alerta sobre saídas previstas nos próximos 15 dias.
-                </p>
-              </div>
+            <div className="space-y-4">
+              {/* PCP Nominal Employee Registration Form */}
+              {canManage && onSaveSectorEmployee && (
+                <form
+                  onSubmit={handleSaveEmployee}
+                  className="bg-slate-50/70 border border-slate-200 rounded-lg p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                        {empForm.id
+                          ? 'Editando Colaborador no Quadro por Setor'
+                          : 'Cadastrar Colaborador no Quadro por Setor'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Cadastre nominalmente os colaboradores de cada setor. O total do quadro, a contagem de ativos e o cruzamento com férias são calculados automaticamente.
+                      </p>
+                    </div>
+                    {empForm.id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEmpForm({
+                            ...EMPTY_EMPLOYEE,
+                            sector: empForm.sector || 'tampos',
+                          })
+                        }
+                        className="text-xs text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Cancelar edição
+                      </button>
+                    )}
+                  </div>
 
-              {headcountSavedMsg && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Nome do Funcionário *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        value={empForm.name}
+                        onChange={(e) => {
+                          setEmpForm({ ...empForm, name: e.target.value });
+                          setEmpSavedMsg(null);
+                        }}
+                        placeholder="Ex: Carlos Eduardo Silva"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Setor *
+                      </label>
+                      <CalendarSectorSelect
+                        value={empForm.sector === 'fabrica_geral' ? 'tampos' : empForm.sector}
+                        onChange={(nextSector) => {
+                          setEmpForm({ ...empForm, sector: nextSector });
+                          setEmpSavedMsg(null);
+                        }}
+                        includeFactoryWide={false}
+                        savedCustomSectors={savedCustomSectors}
+                        ariaLabel="Setor do funcionário no quadro"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Função / Cargo (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={empForm.roleTitle ?? ''}
+                        onChange={(e) => {
+                          setEmpForm({ ...empForm, roleTitle: e.target.value });
+                          setEmpSavedMsg(null);
+                        }}
+                        placeholder="Ex: Operador de Coladeira, Montador, Líder"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      {saving
+                        ? 'Salvando...'
+                        : empForm.id
+                          ? 'Atualizar Colaborador'
+                          : 'Adicionar ao Setor'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {empSavedMsg && (
                 <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900 flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{headcountSavedMsg}</span>
+                  <span>{empSavedMsg}</span>
                 </div>
               )}
 
+              {/* Filter & Summary Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="text-slate-600">
+                  <strong className="font-mono text-slate-900">{rosterTotals.totalRegistered}</strong>{' '}
+                  {rosterTotals.totalRegistered === 1
+                    ? 'colaborador cadastrado'
+                    : 'colaboradores cadastrados'}{' '}
+                  em{' '}
+                  <strong className="font-mono text-slate-900">
+                    {rosterTotals.sectorsWithEmployees}
+                  </strong>{' '}
+                  {rosterTotals.sectorsWithEmployees === 1 ? 'setor' : 'setores'}
+                  {rosterTotals.totalOnVacToday > 0 && (
+                    <span className="text-amber-800 font-medium">
+                      {' '}
+                      · {rosterTotals.totalOnVacToday} em férias hoje
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="modal-roster-sector-filter"
+                    className="text-[11px] font-medium text-slate-500"
+                  >
+                    Filtrar setor:
+                  </label>
+                  <select
+                    id="modal-roster-sector-filter"
+                    value={rosterSectorFilter}
+                    onChange={(e) => setRosterSectorFilter(e.target.value)}
+                    className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="ALL">Todos os setores</option>
+                    {rosterSectorGroups.map((g) => (
+                      <option key={g.sectorKey} value={g.sectorKey}>
+                        {g.sectorLabel} ({g.employees.length})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Consolidated Per-Sector Table + Expandable Employee List */}
               <div className="border border-slate-200 rounded-lg overflow-hidden">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                      <th className="py-2.5 px-3">Setor Produtivo</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                        Quadro Total (Funcionários)
-                      </th>
+                      <th className="py-2.5 px-3">Setor</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Quadro Total</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">Em Férias Hoje</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">Ativos Hoje</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {PRODUCTION_SECTORS.map((sec) => {
-                      const total = Math.max(0, Number(headcountDraft[sec]) || 0);
-                      const info = todayOnVacationBySector[sec] ?? {
-                        individualCount: 0,
-                        collectiveStop: false,
-                      };
-                      const onVac = info.collectiveStop ? total : info.individualCount;
-                      const activeNow = total > 0 ? Math.max(0, total - onVac) : 0;
+                    {filteredRosterGroups.map((group) => {
+                      const hasEmployees = group.employees.length > 0;
+                      const isExpanded =
+                        expandedSectors[group.sectorKey] ??
+                        (hasEmployees || rosterSectorFilter !== 'ALL');
 
                       return (
-                        <tr key={sec} className="hover:bg-slate-50/70">
-                          <td className="py-2 px-3 font-medium text-slate-900">
-                            {PRODUCTION_SECTOR_LABELS[sec]}
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0}
-                              max={500}
-                              step={1}
-                              value={headcountDraft[sec] ?? ''}
-                              placeholder="0"
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setHeadcountDraft((prev) => ({
-                                  ...prev,
-                                  [sec]: val === '' ? 0 : Math.max(0, Math.round(Number(val) || 0)),
-                                }));
-                                setHeadcountSavedMsg(null);
-                              }}
-                              aria-label={`Quadro total de funcionários do setor ${PRODUCTION_SECTOR_LABELS[sec]}`}
-                              className="w-24 px-2.5 py-1 text-right font-mono text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums">
-                            {info.collectiveStop ? (
-                              <span className="text-amber-800 font-semibold">Parada / Coletiva</span>
-                            ) : onVac > 0 ? (
-                              <span className="text-amber-800 font-semibold">{onVac} em férias</span>
-                            ) : (
-                              <span className="text-slate-400">0</span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
-                            {total > 0 ? (
-                              <span className={onVac > 0 ? 'text-amber-900' : 'text-emerald-700'}>
-                                {activeNow} / {total} ativos
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 font-normal">Não informado</span>
-                            )}
-                          </td>
-                        </tr>
+                        <React.Fragment key={group.sectorKey}>
+                          <tr
+                            onClick={() =>
+                              setExpandedSectors((prev) => ({
+                                ...prev,
+                                [group.sectorKey]: !isExpanded,
+                              }))
+                            }
+                            className={`cursor-pointer transition-colors ${
+                              hasEmployees ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/40 hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="py-2.5 px-3 font-medium text-slate-900">
+                              <div className="flex items-center gap-2">
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                <span>{group.sectorLabel}</span>
+                                {group.isLegacyFallback && (
+                                  <span className="text-[10px] font-normal text-slate-400">
+                                    (número legado · cadastre os nomes acima)
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                              {group.totalCount > 0 ? group.totalCount : '0'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {group.collectiveStop ? (
+                                <span className="text-amber-800 font-semibold">Parada / Coletiva</span>
+                              ) : group.onVacCount > 0 ? (
+                                <span className="text-amber-800 font-semibold">
+                                  {group.onVacCount} em férias
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">0</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                              {group.totalCount > 0 ? (
+                                <span
+                                  className={
+                                    group.onVacCount > 0 ? 'text-amber-900' : 'text-emerald-700'
+                                  }
+                                >
+                                  {group.activeCount} / {group.totalCount} ativos
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 font-normal">Sem cadastro</span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-slate-50/60">
+                              <td colSpan={4} className="px-4 py-2.5">
+                                {group.employeeRows.length === 0 ? (
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pl-4">
+                                    <span>
+                                      Nenhum funcionário cadastrado nominalmente em {group.sectorLabel}.
+                                    </span>
+                                    {canManage && onSaveSectorEmployee && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEmpForm({
+                                            name: '',
+                                            sector: group.sectorKey as CalendarScope,
+                                            roleTitle: '',
+                                          })
+                                        }
+                                        className="text-blue-700 font-medium hover:underline cursor-pointer whitespace-nowrap"
+                                      >
+                                        + Cadastrar neste setor
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="pl-4 border-l-2 border-slate-200 space-y-1">
+                                    {group.employeeRows.map(({ employee, activeVac, isOnVacation }) => (
+                                      <div
+                                        key={employee.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 py-1 px-2.5 bg-white border border-slate-200/80 rounded text-xs"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                                          <span className="font-medium text-slate-900">
+                                            {employee.name}
+                                          </span>
+                                          {employee.roleTitle && (
+                                            <span className="text-[11px] text-slate-500">
+                                              · {employee.roleTitle}
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-3 shrink-0">
+                                          {isOnVacation ? (
+                                            <span className="text-[11px] font-semibold text-amber-800">
+                                              {group.collectiveStop
+                                                ? 'Em férias coletivas'
+                                                : activeVac
+                                                  ? `Em férias (até ${formatBRShortDate(activeVac.endDate)})`
+                                                  : 'Em férias'}
+                                            </span>
+                                          ) : (
+                                            <span className="text-[11px] font-medium text-emerald-700">
+                                              Ativo
+                                            </span>
+                                          )}
+
+                                          {canManage && onSaveSectorEmployee && (
+                                            <div className="flex items-center gap-0.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEmpForm({
+                                                    id: employee.id,
+                                                    name: employee.name,
+                                                    sector: employee.sector,
+                                                    roleTitle: employee.roleTitle,
+                                                  })
+                                                }
+                                                className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                                                title="Editar funcionário"
+                                              >
+                                                <Pencil className="w-3.5 h-3.5" />
+                                              </button>
+                                              {onDeleteSectorEmployee && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => void handleDeleteEmployee(employee)}
+                                                  className="p-1 text-slate-500 hover:text-red-700 rounded cursor-pointer"
+                                                  title="Remover funcionário"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {saving ? 'Salvando...' : 'Salvar Quadro de Funcionários'}
-                </button>
-              </div>
-            </form>
+            </div>
           )}
         </div>
       </div>
