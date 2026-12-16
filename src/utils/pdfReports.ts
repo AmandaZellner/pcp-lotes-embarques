@@ -419,6 +419,7 @@ export interface WeeklyLeaderRowData {
   productTitle: string;
   pintura: string;
   laminadoAp?: string;
+  revestimento?: string;
   opcionais: string;
   observacoes?: string;
   routingSummary?: string;
@@ -496,6 +497,9 @@ export function openWeeklyLeaderPrintWindow(data: WeeklyLeaderReportData): { ope
                                   })
                                   .join('')}</div>`
                               : '';
+                          const revHtml = r.revestimento
+                            ? `<div style="margin-top:2px;"><span style="display:inline-block;padding:1px 5px;background:#f0fdfa;border:1px solid #14b8a6;border-radius:3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5px;font-weight:700;color:#115e59;">Rev.: ${esc(r.revestimento)}</span></div>`
+                            : '';
                           const pinturaHtml = r.pintura
                             ? `<div style="margin-top:2px;font-size:9px;color:#334155;"><strong>Pintura:</strong> ${esc(r.pintura)}</div>`
                             : '';
@@ -505,7 +509,7 @@ export function openWeeklyLeaderPrintWindow(data: WeeklyLeaderReportData): { ope
                           const opcHtml = r.opcionais
                             ? `<div style="margin-top:1.5px;font-size:8.8px;color:#475569;"><strong>Opc.:</strong> ${esc(r.opcionais)}</div>`
                             : '';
-                          const specsHtml = `${pinturaHtml}${lamHtml}${opcHtml}`;
+                          const specsHtml = `${revHtml}${pinturaHtml}${lamHtml}${opcHtml}`;
                           const catHtml = r.specialCategory
                             ? `<div style="margin-top:2px;font-size:8.5px;font-weight:700;color:#475569;">[${esc(r.specialCategory)}]</div>`
                             : '';
@@ -796,6 +800,7 @@ export function downloadWeeklyLeaderPdf(data: WeeklyLeaderReportData): void {
         if (r.tags.length > 0) pedidoLines.push(r.tags.join(' | '));
 
         const prodLines = [r.productTitle];
+        if (r.revestimento) prodLines.push(`Rev.: ${r.revestimento}`);
         if (r.pintura) prodLines.push(`Pintura: ${r.pintura}`);
         if (r.laminadoAp) prodLines.push(`Lam. AP: ${r.laminadoAp}`);
         if (r.opcionais) prodLines.push(`Opc.: ${r.opcionais}`);
@@ -874,7 +879,10 @@ export function downloadWeeklyLeaderPdf(data: WeeklyLeaderReportData): void {
         didDrawCell: (hookData) => {
           if (hookData.section === 'body' && hookData.column.index === 3) {
             const rowData = wave.rows[hookData.row.index];
-            if (rowData?.laminadoAp) {
+            if (rowData?.revestimento) {
+              doc.setFillColor(13, 148, 136);
+              doc.rect(hookData.cell.x, hookData.cell.y, 1.1, hookData.cell.height, 'F');
+            } else if (rowData?.laminadoAp) {
               doc.setFillColor(67, 56, 202);
               doc.rect(hookData.cell.x, hookData.cell.y, 1.1, hookData.cell.height, 'F');
             }
@@ -1419,6 +1427,7 @@ export interface SectorScheduleRowData {
   especificacao: string;
   pintura?: string;
   laminadoAp?: string;
+  revestimento?: string;
   opcionais?: string;
   pesCode?: string;
   subConjuntoInstrucao: string;
@@ -1477,7 +1486,11 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
                   <th style="width:120px;">Pedido Cliente/Repre</th>
                   <th style="width:52px;">Lote</th>
                   <th style="width:22%;">Produto / Referência</th>
-                  <th style="width:22%;">Especificação (Pintura / Opcionais)</th>
+                  <th style="width:22%;">${
+                    /tape[cç]aria/i.test(data.sectorLabel)
+                      ? 'Especificação (Revestimento / Pintura / Opcionais)'
+                      : 'Especificação (Pintura / Opcionais)'
+                  }</th>
                   <th style="width:23%;">Observações</th>
                   <th class="right" style="width:42px;">Qtd</th>
                   <th class="center" style="width:58px;">Status / Visto</th>
@@ -1512,7 +1525,7 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
                       </td>
                       <td style="font-size:9px;color:#1e293b;word-break:break-word;">${(() => {
                         const hasStructured = Boolean(
-                          r.pintura || r.laminadoAp || r.opcionais || r.pesCode,
+                          r.revestimento || r.pintura || r.laminadoAp || r.opcionais || r.pesCode,
                         );
                         if (!hasStructured) {
                           return r.especificacao
@@ -1520,6 +1533,11 @@ export function openSectorSchedulePrintWindow(data: SectorScheduleReportData): {
                             : '<span class="muted">—</span>';
                         }
                         const parts: string[] = [];
+                        if (r.revestimento) {
+                          parts.push(
+                            `<div style="margin-bottom:2px;"><span style="display:inline-block;padding:1.5px 5px;background:#f0fdfa;border:1px solid #14b8a6;border-radius:3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5px;font-weight:700;color:#115e59;">Rev.: ${esc(r.revestimento)}</span></div>`,
+                          );
+                        }
                         if (r.pintura) {
                           parts.push(
                             `<div><strong>Pintura:</strong> ${esc(r.pintura)}</div>`,
@@ -1794,7 +1812,8 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         if (r.descricao) prodLines.push(r.descricao);
 
         const specLines: string[] = [];
-        if (r.pintura || r.laminadoAp || r.opcionais || r.pesCode) {
+        if (r.revestimento || r.pintura || r.laminadoAp || r.opcionais || r.pesCode) {
+          if (r.revestimento) specLines.push(`Rev.: ${r.revestimento}`);
           if (r.pintura) specLines.push(`Pintura: ${r.pintura}`);
           if (r.laminadoAp) specLines.push(`Lam. AP: ${r.laminadoAp}`);
           if (r.opcionais) specLines.push(`Opc.: ${r.opcionais}`);
@@ -1814,6 +1833,8 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         ];
       });
 
+      const isTapecariaPdf = /tape[cç]aria/i.test(data.sectorLabel);
+
       autoTable(doc, {
         startY: cursorY,
         margin: { left: marginX, right: marginX, bottom: 16 },
@@ -1822,7 +1843,9 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
             'PEDIDO CLIENTE/REPRE',
             'LOTE',
             'PRODUTO / REFERÊNCIA',
-            'ESPECIFICAÇÃO (Pintura / Opcionais)',
+            isTapecariaPdf
+              ? 'ESPECIFICAÇÃO (Revestimento / Pintura / Opcionais)'
+              : 'ESPECIFICAÇÃO (Pintura / Opcionais)',
             'OBSERVAÇÕES',
             'QTD',
             'VISTO',
@@ -1862,7 +1885,10 @@ export function downloadSectorSchedulePdf(data: SectorScheduleReportData): void 
         didDrawCell: (hookData) => {
           if (hookData.section === 'body' && hookData.column.index === 3) {
             const rowData = block.rows[hookData.row.index];
-            if (rowData?.laminadoAp) {
+            if (rowData?.revestimento) {
+              doc.setFillColor(13, 148, 136);
+              doc.rect(hookData.cell.x, hookData.cell.y, 1.1, hookData.cell.height, 'F');
+            } else if (rowData?.laminadoAp) {
               doc.setFillColor(67, 56, 202);
               doc.rect(hookData.cell.x, hookData.cell.y, 1.1, hookData.cell.height, 'F');
             }

@@ -76,8 +76,13 @@ import {
   type SectorScheduleReportData,
   type SectorScheduleRowData,
 } from '../../utils/pdfReports';
-import { cleanOptionalDisplay, extractLaminadoAp } from '../../utils/spreadsheet';
+import {
+  cleanOptionalDisplay,
+  extractLaminadoAp,
+  extractRevestimento,
+} from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
+import { RevestimentoTag } from '../RevestimentoTag';
 import {
   formatShippingWeekOptionLabel,
   getShippingWeekMeta,
@@ -226,6 +231,8 @@ interface Props {
     routingStages?: RoutingStage[],
   ) => Promise<void>;
   onUpdateLaminadoAp?: (itemId: string, laminadoAp: string) => Promise<void>;
+  onUpdateRevestimento?: (itemId: string, revestimento: string) => Promise<void>;
+  canEditSpecification?: boolean;
   onOpenOccurrencesTab?: () => void;
 }
 
@@ -239,6 +246,7 @@ interface SectorOpEntry {
   descricao: string;
   pintura: string;
   laminadoAp: string;
+  revestimento: string;
   opcionais: string;
   observacoes: string;
   quantidade: number;
@@ -391,6 +399,8 @@ export function SectorOperationsModule({
   onReportSectorOccurrence,
   onResolveSectorOccurrence,
   onUpdateLaminadoAp,
+  onUpdateRevestimento,
+  canEditSpecification = false,
   onOpenOccurrencesTab,
 }: Props) {
   const today = todayISO();
@@ -599,6 +609,9 @@ export function SectorOperationsModule({
       const resolvedLaminadoAp =
         item.laminadoAp ||
         extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
+      const resolvedRevestimento =
+        item.revestimento ||
+        extractRevestimento(item.descricao, '', item.opcionais, [item.observacoes]);
 
       const activeOcc = opState?.occurrence?.active ? opState.occurrence : null;
 
@@ -612,7 +625,12 @@ export function SectorOperationsModule({
         descricao: item.descricao,
         pintura: item.descricaoPintura || '',
         laminadoAp: resolvedLaminadoAp,
-        opcionais: cleanOptionalDisplay(item.opcionais || '', resolvedLaminadoAp),
+        revestimento: resolvedRevestimento,
+        opcionais: cleanOptionalDisplay(
+          item.opcionais || '',
+          resolvedLaminadoAp,
+          resolvedRevestimento,
+        ),
         observacoes: String(item.observacoes || '').trim(),
         quantidade: totalQty,
         upTotal: item.upTotal,
@@ -811,6 +829,7 @@ export function SectorOperationsModule({
         e.produto.toLowerCase().includes(q) ||
         e.descricao.toLowerCase().includes(q) ||
         e.laminadoAp.toLowerCase().includes(q) ||
+        e.revestimento.toLowerCase().includes(q) ||
         e.pintura.toLowerCase().includes(q) ||
         e.opcionais.toLowerCase().includes(q) ||
         e.missingMaterialNote.toLowerCase().includes(q) ||
@@ -1127,6 +1146,7 @@ export function SectorOperationsModule({
             if (r.pesCode) tags.push(r.pesCode);
 
             const specParts: string[] = [];
+            if (r.revestimento) specParts.push(`Rev.: ${r.revestimento}`);
             if (r.pintura) specParts.push(`Pintura: ${r.pintura}`);
             if (r.laminadoAp) specParts.push(`Laminado AP: ${r.laminadoAp}`);
             if (r.opcionais) specParts.push(`Opc: ${r.opcionais}`);
@@ -1142,6 +1162,7 @@ export function SectorOperationsModule({
               especificacao: specParts.join(' · ') || 'Padrão de fábrica',
               pintura: r.pintura,
               laminadoAp: r.laminadoAp,
+              revestimento: r.revestimento,
               opcionais: r.opcionais,
               pesCode: r.pesCode,
               subConjuntoInstrucao: r.subConjuntoInstrucao,
@@ -1414,7 +1435,11 @@ export function SectorOperationsModule({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar Pedido, Lote, Produto ou Laminado AP..."
+              placeholder={
+                sectorCanon === 'tapecaria'
+                  ? 'Buscar Pedido, Lote, Produto ou Revestimento...'
+                  : 'Buscar Pedido, Lote, Produto ou Laminado AP...'
+              }
               className="w-full h-8 pl-8 pr-7 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
             />
             {search && (
@@ -1711,7 +1736,13 @@ export function SectorOperationsModule({
                         <th className="py-2 px-2 w-[13%]">Pedido / Alertas</th>
                         <th className="py-2 px-2 w-[7%]">Lote</th>
                         <th className="py-2 px-2 w-[21%]">Produto / Referência</th>
-                        <th className="py-2 px-2 w-[19%]">Especificação / Lam. AP</th>
+                        <th className="py-2 px-2 w-[19%]">
+                          {sectorCanon === 'tapecaria'
+                            ? 'Especificação / Revestimento'
+                            : sectorCanon === 'tampos'
+                              ? 'Especificação / Lam. AP'
+                              : 'Especificação / Acabamento'}
+                        </th>
                         <th className="py-2 px-2 w-[10%]">Prazo / UF</th>
                         <th className="py-2 px-2 text-right w-[8%]">Produção</th>
                         <th className="py-2 px-2 w-[14%]">Status ({sectorLabel})</th>
@@ -1820,11 +1851,35 @@ export function SectorOperationsModule({
                             </td>
 
                             <td className="py-2.5 px-2.5 align-top">
-                              {entry.pintura ||
+                              {entry.revestimento ||
+                              entry.pintura ||
                               entry.laminadoAp ||
                               entry.opcionais ||
-                              entry.pesCode ? (
-                                <div className="space-y-0.5 text-[11px] leading-snug">
+                              entry.pesCode ||
+                              (canEditSpecification &&
+                                Boolean(onUpdateRevestimento) &&
+                                sectorCanon === 'tapecaria') ? (
+                                <div className="space-y-1 text-[11px] leading-snug">
+                                  {(entry.revestimento ||
+                                    (canEditSpecification &&
+                                      Boolean(onUpdateRevestimento) &&
+                                      sectorCanon === 'tapecaria')) && (
+                                    <div>
+                                      <RevestimentoTag
+                                        value={entry.revestimento}
+                                        canEdit={
+                                          canEditSpecification && Boolean(onUpdateRevestimento)
+                                        }
+                                        allowEmptyAdd={sectorCanon === 'tapecaria'}
+                                        onSave={
+                                          onUpdateRevestimento
+                                            ? (nextVal) =>
+                                                onUpdateRevestimento(entry.item.id, nextVal)
+                                            : undefined
+                                        }
+                                      />
+                                    </div>
+                                  )}
                                   {entry.pintura && (
                                     <div className="text-slate-700">
                                       <span className="text-slate-400">Pintura: </span>
@@ -1835,7 +1890,9 @@ export function SectorOperationsModule({
                                     <div className="pt-0.5">
                                       <LaminadoApTag
                                         value={entry.laminadoAp}
-                                        canEdit={canEdit && Boolean(onUpdateLaminadoAp)}
+                                        canEdit={
+                                          canEditSpecification && Boolean(onUpdateLaminadoAp)
+                                        }
                                         onSave={
                                           onUpdateLaminadoAp
                                             ? (nextVal) =>

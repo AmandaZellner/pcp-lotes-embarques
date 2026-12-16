@@ -2119,6 +2119,10 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
                 : existing?.laminadoAp || row.laminadoAp || '',
               80,
             ),
+            revestimento: truncateStr(
+              row.revestimento || existing?.revestimento || '',
+              240,
+            ),
             statusPlanilha: truncateStr(row.statusPlanilha || existing?.statusPlanilha || '', 80),
             isAnticipated: resolvedIsAnticipated,
             isCancelled: resolvedIsCancelled,
@@ -2149,6 +2153,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
             ...updatePayload,
             linha: truncateStr(row.linha, 100),
             laminadoAp: truncateStr(row.laminadoAp || '', 80),
+            revestimento: truncateStr(row.revestimento || '', 240),
             statusPlanilha: truncateStr(row.statusPlanilha || '', 80),
             isAnticipated: Boolean(row.isAnticipated),
             isCancelled: Boolean(row.isCancelled),
@@ -2457,7 +2462,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
           }
         }
       }
-      if (payload.queueOrder !== undefined) {
+      if (payload.queueOrder !== undefined && realRole === 'admin_pcp') {
         updatePayload.queueOrder = Math.min(100000, Math.max(0, Math.round(payload.queueOrder)));
       }
       try {
@@ -2471,7 +2476,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
 
   const reorderQueueItems = useCallback(
     async (orderedUpdates: Array<{ itemId: string; queueOrder: number }>) => {
-      if (!uid || orderedUpdates.length === 0) return;
+      if (!uid || realRole !== 'admin_pcp' || orderedUpdates.length === 0) return;
       const wb = writeBatch(db);
       for (const upd of orderedUpdates) {
         wb.update(doc(db, 'batch_items', upd.itemId), {
@@ -2486,7 +2491,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         handleFirestoreError(err, OperationType.WRITE, 'batch_items');
       }
     },
-    [uid],
+    [uid, realRole],
   );
 
   const updateItemStageProgress = useCallback(
@@ -2544,7 +2549,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
 
   const updateItemLaminadoAp = useCallback(
     async (itemId: string, laminadoAp: string) => {
-      if (!uid) return;
+      if (!uid || realRole !== 'admin_pcp') return;
       try {
         await updateDoc(doc(db, 'batch_items', itemId), {
           laminadoAp: truncateStr(laminadoAp, 80),
@@ -2555,7 +2560,23 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         handleFirestoreError(err, OperationType.UPDATE, `batch_items/${itemId}`);
       }
     },
-    [uid],
+    [uid, realRole],
+  );
+
+  const updateItemRevestimento = useCallback(
+    async (itemId: string, revestimento: string) => {
+      if (!uid || realRole !== 'admin_pcp') return;
+      try {
+        await updateDoc(doc(db, 'batch_items', itemId), {
+          revestimento: truncateStr(revestimento, 240),
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `batch_items/${itemId}`);
+      }
+    },
+    [uid, realRole],
   );
 
   const updateItemMovementFlags = useCallback(
@@ -2568,7 +2589,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         cancellationNote?: string;
       },
     ) => {
-      if (!uid) return;
+      if (!uid || realRole !== 'admin_pcp') return;
       const updatePayload: Record<string, unknown> = {
         updatedBy: uid,
         updatedAt: serverTimestamp(),
@@ -2591,12 +2612,12 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         handleFirestoreError(err, OperationType.UPDATE, `batch_items/${itemId}`);
       }
     },
-    [uid],
+    [uid, realRole],
   );
 
   const cancelOrderByNumber = useCallback(
     async (orderNumber: string, excludeItemId?: string, note?: string): Promise<number> => {
-      if (!uid) return 0;
+      if (!uid || realRole !== 'admin_pcp') return 0;
       const targetNorm = orderNumber.trim().toUpperCase();
       if (!targetNorm) return 0;
 
@@ -2634,7 +2655,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         return 0;
       }
     },
-    [uid, batchItems],
+    [uid, realRole, batchItems],
   );
 
   // -------------------------------------------------------------------------
@@ -3437,6 +3458,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
     reorderQueueItems,
     updateItemStageProgress,
     updateItemLaminadoAp,
+    updateItemRevestimento,
     updateItemMovementFlags,
     cancelOrderByNumber,
     updateSectorOperationStatus,

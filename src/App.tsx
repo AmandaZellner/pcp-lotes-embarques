@@ -891,6 +891,7 @@ function WorkspaceShell() {
                 productRoutings={pcpData.productRoutings}
                 interSectorRequests={pcpData.interSectorRequests}
                 canEdit={permissions.canEditProduction}
+                canEditSpecification={false}
                 userName={profile.displayName}
                 loading={pcpData.loadingData}
                 onUpdateSectorStatus={pcpData.updateSectorOperationStatus}
@@ -899,7 +900,6 @@ function WorkspaceShell() {
                 onLogSectorProduction={pcpData.logSectorProduction}
                 onReportSectorOccurrence={pcpData.reportSectorOccurrence}
                 onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
-                onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
                 onOpenOccurrencesTab={() => setSectorLeaderTab('occurrences')}
               />
             )
@@ -1020,8 +1020,8 @@ function WorkspaceShell() {
                   calendarExceptions={pcpData.calendarExceptions}
                   teamVacations={pcpData.teamVacations}
                   goalSettings={pcpData.goalSettings}
-                  canManage={permissions.canManageBatches}
-                  canEditRealized={permissions.canManageBatches || permissions.canEditProduction}
+                  canManage={effectiveRole === 'admin_pcp'}
+                  canEditRealized={effectiveRole === 'admin_pcp'}
                   loading={pcpData.loadingData}
                   onSaveGoalSettings={pcpData.saveGoalSettings}
                   onSaveBatch={pcpData.saveBatch}
@@ -1045,25 +1045,21 @@ function WorkspaceShell() {
                   calendarExceptions={pcpData.calendarExceptions}
                   productRoutings={pcpData.productRoutings}
                   importVersion={importVersion}
-                  canReorder={permissions.canManageBatches || permissions.canEditProduction}
+                  canReorder={effectiveRole === 'admin_pcp'}
                   canUpdateStatus={
                     permissions.canManageBatches ||
                     permissions.canEditProduction ||
                     permissions.canEditShipping
                   }
-                  canEditLaminado={
-                    permissions.canManageBatches ||
-                    permissions.canEditProduction ||
-                    permissions.canEditSpecialsEngenharia ||
-                    permissions.canEditSpecialsCompras ||
-                    permissions.canEditShipping
-                  }
+                  canEditLaminado={effectiveRole === 'admin_pcp'}
+                  canEditRevestimento={effectiveRole === 'admin_pcp'}
                   isAdmin={effectiveRole === 'admin_pcp'}
                   loading={pcpData.loadingData}
                   onUpdateQueueItem={pcpData.updateQueueItem}
                   onReorderQueueItems={pcpData.reorderQueueItems}
                   onUpdateStageProgress={pcpData.updateItemStageProgress}
                   onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+                  onUpdateRevestimento={pcpData.updateItemRevestimento}
                   onUpdateItemMovement={pcpData.updateItemMovementFlags}
                   onCancelOrderByNumber={pcpData.cancelOrderByNumber}
                 />
@@ -1084,18 +1080,14 @@ function WorkspaceShell() {
                     permissions.canEditProduction ||
                     permissions.canEditShipping
                   }
-                  canEditLaminado={
-                    permissions.canManageBatches ||
-                    permissions.canEditProduction ||
-                    permissions.canEditSpecialsEngenharia ||
-                    permissions.canEditSpecialsCompras ||
-                    permissions.canEditShipping
-                  }
+                  canEditLaminado={effectiveRole === 'admin_pcp'}
+                  canEditRevestimento={effectiveRole === 'admin_pcp'}
                   isAdmin={effectiveRole === 'admin_pcp'}
                   userName={profile.displayName}
                   loading={pcpData.loadingData}
                   onUpdateStageProgress={pcpData.updateItemStageProgress}
                   onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+                  onUpdateRevestimento={pcpData.updateItemRevestimento}
                   onUpdateItemMovement={pcpData.updateItemMovementFlags}
                   onCancelOrderByNumber={pcpData.cancelOrderByNumber}
                   onUpdateSectorStatus={pcpData.updateSectorOperationStatus}

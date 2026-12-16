@@ -86,8 +86,13 @@ import {
   getShippingWeekMeta,
   ShippingWeekCalendarButton,
 } from '../ShippingWeekCalendarButton';
-import { cleanOptionalDisplay, extractLaminadoAp } from '../../utils/spreadsheet';
+import {
+  cleanOptionalDisplay,
+  extractLaminadoAp,
+  extractRevestimento,
+} from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
+import { RevestimentoTag } from '../RevestimentoTag';
 import { ItemMovementActions } from '../ItemMovementActions';
 
 interface Props {
@@ -100,6 +105,7 @@ interface Props {
   canReorder: boolean;
   canUpdateStatus: boolean;
   canEditLaminado?: boolean;
+  canEditRevestimento?: boolean;
   isAdmin: boolean;
   loading: boolean;
   onUpdateQueueItem: (
@@ -119,6 +125,7 @@ interface Props {
     },
   ) => Promise<void>;
   onUpdateLaminadoAp?: (itemId: string, laminadoAp: string) => Promise<void>;
+  onUpdateRevestimento?: (itemId: string, revestimento: string) => Promise<void>;
   onUpdateItemMovement?: (
     itemId: string,
     payload: {
@@ -146,6 +153,7 @@ interface QueuedEntry {
   produto: string;
   descricao: string;
   laminadoAp: string;
+  revestimento: string;
   cleanOpcionais: string;
   observacoes: string;
   tipoFabricacao: FabricationType | '—';
@@ -281,12 +289,14 @@ export function WeeklyQueueModule({
   canReorder,
   canUpdateStatus,
   canEditLaminado = false,
+  canEditRevestimento = false,
   isAdmin,
   loading,
   onUpdateQueueItem,
   onReorderQueueItems,
   onUpdateStageProgress,
   onUpdateLaminadoAp,
+  onUpdateRevestimento,
   onUpdateItemMovement,
   onCancelOrderByNumber,
 }: Props) {
@@ -465,6 +475,9 @@ export function WeeklyQueueModule({
       const resolvedLaminadoAp =
         item.laminadoAp ||
         extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
+      const resolvedRevestimento =
+        item.revestimento ||
+        extractRevestimento(item.descricao, '', item.opcionais, [item.observacoes]);
 
       entries.push({
         key: item.id,
@@ -477,7 +490,12 @@ export function WeeklyQueueModule({
         produto: item.produto,
         descricao: item.descricao,
         laminadoAp: resolvedLaminadoAp,
-        cleanOpcionais: cleanOptionalDisplay(item.opcionais || '', resolvedLaminadoAp),
+        revestimento: resolvedRevestimento,
+        cleanOpcionais: cleanOptionalDisplay(
+          item.opcionais || '',
+          resolvedLaminadoAp,
+          resolvedRevestimento,
+        ),
         observacoes: String(item.observacoes || '').trim(),
         tipoFabricacao: normFabrication,
         quantidade: item.quantidade,
@@ -535,6 +553,7 @@ export function WeeklyQueueModule({
         produto: 'Prazo Especial',
         descricao: sd.category,
         laminadoAp: '',
+        revestimento: '',
         cleanOpcionais: '',
         observacoes: String(sd.notes || '').trim(),
         tipoFabricacao: '—',
@@ -857,6 +876,7 @@ export function WeeklyQueueModule({
         !e.produto.toLowerCase().includes(q) &&
         !e.descricao.toLowerCase().includes(q) &&
         !e.laminadoAp.toLowerCase().includes(q) &&
+        !e.revestimento.toLowerCase().includes(q) &&
         !e.observacoes.toLowerCase().includes(q) &&
         !e.specialCategory.toLowerCase().includes(q) &&
         !(e.item?.pedidoClienteRep || '').toLowerCase().includes(q) &&
@@ -1264,6 +1284,7 @@ export function WeeklyQueueModule({
       productTitle: `${entry.produto}${entry.descricao ? ` — ${entry.descricao}` : ''}`,
       pintura: entry.item?.descricaoPintura || '',
       laminadoAp: entry.laminadoAp,
+      revestimento: entry.revestimento,
       opcionais: entry.cleanOpcionais,
       observacoes: entry.observacoes || '',
       routingSummary: formatRoutingSummaryText(entry.routingStages),
@@ -1544,7 +1565,7 @@ export function WeeklyQueueModule({
             entry.item &&
             entry.replacesOrder &&
             onCancelOrderByNumber &&
-            (canUpdateStatus || isAdmin) &&
+            isAdmin &&
             countActiveMatchingOrder(entry.replacesOrder, entry.item.id) > 0 && (
               <button
                 type="button"
@@ -1590,19 +1611,45 @@ export function WeeklyQueueModule({
               <span className="text-slate-400">· Opc: {entry.cleanOpcionais}</span>
             )}
           </div>
+          {(entry.revestimento ||
+            (entry.hasTapecaria &&
+              isAdmin &&
+              canEditRevestimento &&
+              Boolean(onUpdateRevestimento) &&
+              entry.kind === 'batch_item' &&
+              Boolean(entry.item))) && (
+            <div className="mt-1">
+              <RevestimentoTag
+                value={entry.revestimento}
+                canEdit={
+                  isAdmin &&
+                  canEditRevestimento &&
+                  Boolean(onUpdateRevestimento) &&
+                  entry.kind === 'batch_item' &&
+                  Boolean(entry.item)
+                }
+                allowEmptyAdd={entry.hasTapecaria && isAdmin}
+                onSave={
+                  isAdmin && onUpdateRevestimento && entry.item
+                    ? (nextVal) => onUpdateRevestimento(entry.item!.id, nextVal)
+                    : undefined
+                }
+              />
+            </div>
+          )}
           {entry.laminadoAp && (
             <div className="mt-1">
               <LaminadoApTag
                 value={entry.laminadoAp}
                 canEdit={
+                  isAdmin &&
                   canEditLaminado &&
                   Boolean(onUpdateLaminadoAp) &&
                   entry.kind === 'batch_item' &&
-                  Boolean(entry.item) &&
-                  !lockedForNonAdmin
+                  Boolean(entry.item)
                 }
                 onSave={
-                  onUpdateLaminadoAp && entry.item
+                  isAdmin && onUpdateLaminadoAp && entry.item
                     ? (nextVal) => onUpdateLaminadoAp(entry.item!.id, nextVal)
                     : undefined
                 }
@@ -1764,12 +1811,12 @@ export function WeeklyQueueModule({
                   </option>
                 ))}
               </select>
-              {onUpdateItemMovement && (
+              {onUpdateItemMovement && isAdmin && (
                 <ItemMovementActions
                   itemId={entry.item.id}
                   pedido={entry.pedido}
                   movement={entry.movement}
-                  canEdit={(canUpdateStatus || isAdmin) && !lockedForNonAdmin}
+                  canEdit={isAdmin}
                   matchingReplacedOrderCount={countActiveMatchingOrder(
                     entry.replacesOrder,
                     entry.item.id,
@@ -2367,12 +2414,12 @@ export function WeeklyQueueModule({
                       {formatInt(entry.quantidade)} pçs · {formatDecimal(entry.upTotal, 1)} UPs
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      {entry.item && onUpdateItemMovement && (canUpdateStatus || isAdmin) && (
+                      {entry.item && onUpdateItemMovement && isAdmin && (
                         <ItemMovementActions
                           itemId={entry.item.id}
                           pedido={entry.pedido}
                           movement={entry.movement}
-                          canEdit={true}
+                          canEdit={isAdmin}
                           onUpdateMovement={onUpdateItemMovement}
                         />
                       )}
@@ -2684,9 +2731,17 @@ export function WeeklyQueueModule({
                                   {entry.descricao ? ` — ${entry.descricao}` : ''}
                                 </div>
                                 {(entry.item?.descricaoPintura ||
+                                  entry.revestimento ||
                                   entry.laminadoAp ||
                                   entry.cleanOpcionais) && (
                                   <div className="text-[10px] text-slate-700 mt-0.5 space-y-0.5">
+                                    {entry.revestimento && (
+                                      <div>
+                                        <span className="inline-block px-1.5 py-0.2 bg-teal-50 border border-teal-400 text-teal-900 font-mono text-[9.5px] font-bold rounded-sm">
+                                          Rev.: {entry.revestimento}
+                                        </span>
+                                      </div>
+                                    )}
                                     {entry.item?.descricaoPintura && (
                                       <div>
                                         <strong>Pintura:</strong> {entry.item.descricaoPintura}
@@ -2884,9 +2939,17 @@ export function WeeklyQueueModule({
                                       {entry.descricao ? ` — ${entry.descricao}` : ''}
                                     </div>
                                     {(entry.item?.descricaoPintura ||
+                                      entry.revestimento ||
                                       entry.laminadoAp ||
                                       entry.cleanOpcionais) && (
                                       <div className="text-[10px] text-slate-700 mt-0.5 space-y-0.5">
+                                        {entry.revestimento && (
+                                          <div>
+                                            <span className="inline-block px-1.5 py-0.2 bg-teal-50 border border-teal-400 text-teal-900 font-mono text-[9.5px] font-bold rounded-sm">
+                                              Rev.: {entry.revestimento}
+                                            </span>
+                                          </div>
+                                        )}
                                         {entry.item?.descricaoPintura && (
                                           <div>
                                             <strong>Pintura:</strong> {entry.item.descricaoPintura}

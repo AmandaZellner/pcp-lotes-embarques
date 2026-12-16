@@ -42,6 +42,7 @@ import {
   downloadSampleScheduleWorkbook,
   exportItemsToExcel,
   extractLaminadoAp,
+  extractRevestimento,
   parseGeneralScheduleFile,
   type ParsedSpreadsheetRow,
 } from '../../utils/spreadsheet';
@@ -1311,13 +1312,26 @@ export function ImportScheduleModule({
                         const lamAp =
                           item.laminadoAp ||
                           extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
-                        return lamAp ? (
-                          <div className="mt-0.5">
-                            <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-300 text-indigo-800 font-mono text-[10px] font-semibold">
-                              Lam. AP: {lamAp}
-                            </span>
+                        const rev =
+                          item.revestimento ||
+                          extractRevestimento(item.descricao, '', item.opcionais, [
+                            item.observacoes,
+                          ]);
+                        if (!lamAp && !rev) return null;
+                        return (
+                          <div className="mt-0.5 flex flex-wrap gap-1">
+                            {rev && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-teal-50 border border-teal-300 text-teal-950 font-mono text-[10px] font-semibold">
+                                Rev.: {rev}
+                              </span>
+                            )}
+                            {lamAp && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-300 text-indigo-800 font-mono text-[10px] font-semibold">
+                                Lam. AP: {lamAp}
+                              </span>
+                            )}
                           </div>
-                        ) : null;
+                        );
                       })()}
                     </td>
 

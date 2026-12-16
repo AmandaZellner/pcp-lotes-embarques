@@ -34,6 +34,7 @@ export interface ParsedSpreadsheetRow {
   descricaoPintura: string;
   opcionais: string;
   laminadoAp: string;
+  revestimento: string;
   statusPlanilha: string;
   isAnticipated: boolean;
   isCancelled: boolean;
@@ -160,6 +161,14 @@ const HEADER_ALIASES: Record<string, string[]> = {
   ],
   obsItem: ['OBSITEM', 'OBSERVACAOITEM', 'OBSERVACOESITEM'],
   laminadoCol: ['LAMINADOAP', 'LAMINADO', 'CODLAMINADO', 'CORLAMINADO'],
+  revestimentoCol: [
+    'REVESTIMENTO',
+    'REVESTIMENTODESCRICAO',
+    'DESCREVESTIMENTO',
+    'CORREVESTIMENTO',
+    'TECIDO',
+    'COURVIN',
+  ],
   statusPlanilha: ['STATUS', 'SITUACAO', 'STATUSPEDIDO', 'STATUSITEM', 'SITUACAOPEDIDO', 'SITUACAOITEM'],
   valorTotalItem: ['VALORTOTALITEM', 'VALORTOTAL', 'VLRTOTALITEM'],
   isnItemLote: ['ISNITEMLOTE', 'ISNLOTE'],
@@ -488,17 +497,200 @@ export function extractLaminadoAp(
   return '';
 }
 
+function unwrapOuterBalancedParens(text: string): string {
+  let content = text.trim();
+  while (content.startsWith('(') && content.endsWith(')')) {
+    let depth = 0;
+    let wrapsEntire = true;
+    for (let i = 0; i < content.length; i++) {
+      if (content[i] === '(') depth++;
+      else if (content[i] === ')') depth--;
+      if (depth === 0 && i < content.length - 1) {
+        wrapsEntire = false;
+        break;
+      }
+    }
+    if (wrapsEntire && depth === 0) {
+      content = content.slice(1, -1).trim();
+    } else {
+      break;
+    }
+  }
+  return content;
+}
+
+function balanceStrayEdgeParens(text: string): string {
+  let out = text.trim();
+  // Remove unmatched leading "(" or trailing ")" left over from malformed ERP strings
+  while (out.endsWith(')')) {
+    const opens = (out.match(/\(/g) || []).length;
+    const closes = (out.match(/\)/g) || []).length;
+    if (closes > opens) {
+      out = out.slice(0, -1).trim();
+    } else {
+      break;
+    }
+  }
+  while (out.startsWith('(')) {
+    const opens = (out.match(/\(/g) || []).length;
+    const closes = (out.match(/\)/g) || []).length;
+    if (opens > closes) {
+      out = out.slice(1).trim();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+const REVESTIMENTO_GENERIC_PREFIX_RE =
+  /^\(+\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|ESTOFAMENTO|ESTOFADO)[^)]*\)\s*/i;
+
+const REVESTIMENTO_BLOCK_RE = /\bREVESTIMENTO\b/;
+const FABRIC_FALLBACK_BLOCK_RE =
+  /\b(?:COURVIN|CORINO|PEVECRON|TECID[OA]|LINHO|VELUDO|SUEDE|BOUCLE|CHENILLE|ACQUABLOCK|FACT[OA]|COURO\s+ECOLOGICO|COURO\s+NATURAL)\b/;
+const NON_UPHOLSTERY_BLOCK_RE =
+  /\b(?:LAMINADO\s*A\.?P\.?|ESTRUTURA\s+TUBULAR|PINTURA|VERNIZ|SAPATA|RODIZIO|TAMPO|BORDA|MDF|COMPENSADO)\b/;
+
+function cleanRevestimentoBlock(block: string): string {
+  let content = String(block || '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!content) return '';
+
+  content = unwrapOuterBalancedParens(content);
+
+  // Strip one or more leading generic parenthetical prefixes such as:
+  // "(REVESTIMENTO GENERICO / GERAL)" or "((REVESTIMENTO GENERICO / GERAL))"
+  let safety = 0;
+  while (safety < 4) {
+    safety++;
+    const strippedDouble = content.replace(
+      /^\(\(\s*(?:REVESTIMENTO|TECIDO|COURVIN|CORINO|ESTOFAMENTO|ESTOFADO)[^)]*\)\)\s*/i,
+      '',
+    );
+    if (strippedDouble !== content) {
+      content = strippedDouble.trim();
+      continue;
+    }
+    const strippedSingle = content.replace(REVESTIMENTO_GENERIC_PREFIX_RE, '');
+    if (strippedSingle !== content) {
+      content = strippedSingle.trim();
+      continue;
+    }
+    break;
+  }
+
+  // Also strip plain leading "REVESTIMENTO GENERICO / GERAL - " if present without parentheses
+  content = content
+    .replace(
+      /^(?:REVESTIMENTO|TECIDO)\s+GEN[EÉ]RICO(?:\s*[/\-–—:]\s*GERAL)?\s*[:\-–—/]?\s*/i,
+      '',
+    )
+    .replace(/^REVESTIMENTO\s*[:\-–—]\s*/i, '')
+    .trim();
+
+  content = balanceStrayEdgeParens(content);
+  content = unwrapOuterBalancedParens(content);
+  content = content.replace(/^[-–—:/]+\s*/, '').replace(/\s+/g, ' ').trim();
+
+  // Reject pure generic placeholder with no actual fabric/code info
+  const normOut = normalizeAsciiUpper(content);
+  if (
+    !normOut ||
+    normOut === 'GENERICO' ||
+    normOut === 'GERAL' ||
+    normOut === 'REVESTIMENTO GENERICO / GERAL' ||
+    normOut === 'REVESTIMENTO GENERICO'
+  ) {
+    return '';
+  }
+
+  return truncateStr(content, 240);
+}
+
+function extractRevestimentoFromSource(source: string): string {
+  if (!source.trim()) return '';
+  const blocks = splitOptionalBlocks(source);
+
+  const explicitRevBlocks = blocks.filter((b) => REVESTIMENTO_BLOCK_RE.test(normalizeAsciiUpper(b)));
+  const candidateBlocks =
+    explicitRevBlocks.length > 0
+      ? explicitRevBlocks
+      : blocks.filter((b) => {
+          const u = normalizeAsciiUpper(b);
+          if (NON_UPHOLSTERY_BLOCK_RE.test(u) && !REVESTIMENTO_BLOCK_RE.test(u)) {
+            return false;
+          }
+          return FABRIC_FALLBACK_BLOCK_RE.test(u);
+        });
+
+  const cleaned: string[] = [];
+  for (const blk of candidateBlocks) {
+    const val = cleanRevestimentoBlock(blk);
+    if (val && !cleaned.some((c) => c.toUpperCase() === val.toUpperCase())) {
+      cleaned.push(val);
+    }
+  }
+  return truncateStr(cleaned.join(' | '), 240);
+}
+
+/**
+ * Extracts and cleans upholstery Revestimento from column T ("OPCIONAL DESCRIÇÃO") and secondary
+ * optional/revestimento columns, stripping redundant ERP prefixes like
+ * "((REVESTIMENTO GENERICO / GERAL))".
+ * Example:
+ *   "((REVESTIMENTO GENERICO / GERAL) 0004.002.1011 - COURVIN PEVECRON AUTO NEW RIVERA TAUPE / 0101732719)"
+ * -> "0004.002.1011 - COURVIN PEVECRON AUTO NEW RIVERA TAUPE / 0101732719"
+ */
+export function extractRevestimento(
+  descricao: unknown,
+  opcionalDescricao: unknown,
+  opcionais?: unknown,
+  extraSources?: unknown[],
+): string {
+  const optDescStr = String(opcionalDescricao ?? '');
+  const optShortStr = String(opcionais ?? '');
+  const extraStrs = (extraSources || [])
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+
+  // 1st priority: Column T "OPCIONAL DESCRIÇÃO", then OPCIONAIS, then dedicated/extra columns
+  const orderedSources = [optDescStr, optShortStr, ...extraStrs].filter((s) => s.trim().length > 0);
+  for (const src of orderedSources) {
+    const found = extractRevestimentoFromSource(src);
+    if (found) return found;
+  }
+
+  // 2nd priority: explicit "REVESTIMENTO" marker inside DESCRIÇÃO if present
+  const descStr = String(descricao ?? '');
+  if (REVESTIMENTO_BLOCK_RE.test(normalizeAsciiUpper(descStr))) {
+    const found = extractRevestimentoFromSource(descStr);
+    if (found) return found;
+  }
+
+  return '';
+}
+
 /**
  * Returns optional text safe for compact tables/PDFs: suppresses raw verbose ERP optional dumps
- * (such as "((LAMINADO AP GENERICO ...))") when a clean Laminado AP code is already shown.
+ * (such as "((LAMINADO AP GENERICO ...))" or "((REVESTIMENTO GENERICO / GERAL) ...)")
+ * when clean Laminado AP or Revestimento values are already extracted.
  */
-export function cleanOptionalDisplay(opcionais: string, laminadoAp?: string): string {
+export function cleanOptionalDisplay(
+  opcionais: string,
+  laminadoAp?: string,
+  revestimento?: string,
+): string {
   const raw = String(opcionais || '').trim();
   if (!raw) return '';
+  const norm = normalizeAsciiUpper(raw);
   if (
-    laminadoAp &&
+    (laminadoAp || revestimento) &&
     (raw.startsWith('((') ||
-      /\bLAMINADO\s*A\.?P\.?\s*GENERICO\b/i.test(normalizeAsciiUpper(raw)) ||
+      /\bLAMINADO\s*A\.?P\.?\s*GENERICO\b/i.test(norm) ||
+      /\bREVESTIMENTO\s+GENERICO\b/i.test(norm) ||
       (raw.includes('((') && raw.includes('))')))
   ) {
     return '';
@@ -730,6 +922,9 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
     if (!norm) return;
     if (
       norm.includes('LAMINADO') ||
+      norm.includes('REVESTIMENTO') ||
+      norm.includes('TECIDO') ||
+      norm.includes('COURVIN') ||
       norm.includes('OPCIONAL') ||
       norm.includes('OPCIONAIS') ||
       norm.includes('COMPLEMENTO') ||
@@ -922,6 +1117,17 @@ export async function parseGeneralScheduleFile(file: File): Promise<{
           ...extraLaminateColIndices.map((ci) => getCellTextByIdx(idx, rawRow, ci)),
         ],
       ),
+      revestimento: extractRevestimento(
+        descricao,
+        getTextVal(idx, rawRow, 'opcionalDescricao') || getVal(rawRow, 'opcionalDescricao'),
+        getTextVal(idx, rawRow, 'opcionais') || getVal(rawRow, 'opcionais'),
+        [
+          getTextVal(idx, rawRow, 'revestimentoCol'),
+          getTextVal(idx, rawRow, 'complemento'),
+          getTextVal(idx, rawRow, 'obsItem'),
+          ...extraLaminateColIndices.map((ci) => getCellTextByIdx(idx, rawRow, ci)),
+        ],
+      ),
       statusPlanilha,
       isAnticipated,
       isCancelled,
@@ -975,6 +1181,8 @@ export function downloadSampleScheduleWorkbook(): void {
       'OBSERVAÇÕES': 'CAIXA DE PAPELÃO reforçada para transporte',
       'DESCRIÇÃO PINTURA': 'Verniz Nogueira Fosco',
       'OPCIONAIS': 'Sapata feltro alta densidade',
+      'OPCIONAL DESCRIÇÃO':
+        '((REVESTIMENTO GENERICO / GERAL) 0004.002.1011 - COURVIN PEVECRON AUTO NEW RIVERA TAUPE / 0101732719)',
       'VALOR TOTAL ITEM': 74400,
       'ISN Item Lote': 'ISN270001001',
       'ISN Item Pedido': 'PED8841001',
@@ -1174,6 +1382,7 @@ export function exportItemsToExcel(items: BatchItem[], filename: string): void {
       'DESCRIÇÃO PINTURA': item.descricaoPintura,
       'OPCIONAIS': item.opcionais,
       'LAMINADO AP': item.laminadoAp || '',
+      'REVESTIMENTO': item.revestimento || '',
       'QUANTIDADE': item.quantidade,
       'UP TOTAL': item.upTotal,
       'VALOR TOTAL ITEM': item.valorTotalItem,

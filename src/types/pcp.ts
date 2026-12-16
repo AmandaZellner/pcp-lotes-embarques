@@ -464,6 +464,7 @@ export interface BatchItem {
   descricaoPintura: string;
   opcionais: string;
   laminadoAp?: string;
+  revestimento?: string;
   statusPlanilha?: string;
   isAnticipated?: boolean;
   isCancelled?: boolean;

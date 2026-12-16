@@ -94,8 +94,13 @@ import {
   getShippingWeekMeta,
   ShippingWeekCalendarButton,
 } from '../ShippingWeekCalendarButton';
-import { cleanOptionalDisplay, extractLaminadoAp } from '../../utils/spreadsheet';
+import {
+  cleanOptionalDisplay,
+  extractLaminadoAp,
+  extractRevestimento,
+} from '../../utils/spreadsheet';
 import { LaminadoApTag } from '../LaminadoApTag';
+import { RevestimentoTag } from '../RevestimentoTag';
 import { ItemMovementActions } from '../ItemMovementActions';
 import { MissingMaterialModal, SectorReportingModal } from '../SectorReportingModal';
 import { InterSectorPendenciesPanel } from '../InterSectorPendenciesPanel';
@@ -173,6 +178,7 @@ interface Props {
   importVersion?: number;
   canUpdateStatus: boolean;
   canEditLaminado?: boolean;
+  canEditRevestimento?: boolean;
   isAdmin: boolean;
   userName?: string;
   loading: boolean;
@@ -186,6 +192,7 @@ interface Props {
     },
   ) => Promise<void>;
   onUpdateLaminadoAp?: (itemId: string, laminadoAp: string) => Promise<void>;
+  onUpdateRevestimento?: (itemId: string, revestimento: string) => Promise<void>;
   onUpdateItemMovement?: (
     itemId: string,
     payload: {
@@ -273,6 +280,7 @@ interface SectorBaseEntry {
   descricao: string;
   pintura: string;
   laminadoAp: string;
+  revestimento: string;
   opcionais: string;
   observacoes: string;
   quantidade: number;
@@ -353,15 +361,20 @@ function formatFullRoutingInstruction(stages: RoutingStage[]): string {
 }
 
 function buildSpecificationText(
-  entry: Pick<SectorBaseEntry, 'pintura' | 'laminadoAp' | 'opcionais' | 'pesCode' | 'specialCategory'>,
+  entry: Pick<
+    SectorBaseEntry,
+    'pintura' | 'laminadoAp' | 'revestimento' | 'opcionais' | 'pesCode' | 'specialCategory'
+  >,
   sector: SectorFilterOption,
 ): string {
   const parts: string[] = [];
-  if (sector === 'pintura') {
+  if (sector === 'tapecaria') {
+    if (entry.revestimento) parts.push(`Rev.: ${entry.revestimento}`);
     if (entry.pintura) parts.push(`Pintura: ${entry.pintura}`);
     if (entry.laminadoAp) parts.push(`Lam. AP: ${entry.laminadoAp}`);
     if (entry.opcionais) parts.push(`Opc.: ${entry.opcionais}`);
   } else {
+    if (entry.revestimento) parts.push(`Rev.: ${entry.revestimento}`);
     if (entry.pintura) parts.push(`Pintura: ${entry.pintura}`);
     if (entry.laminadoAp) parts.push(`Lam. AP: ${entry.laminadoAp}`);
     if (entry.opcionais) parts.push(`Opc.: ${entry.opcionais}`);
@@ -576,11 +589,13 @@ export function SectorScheduleModule({
   importVersion = 0,
   canUpdateStatus,
   canEditLaminado = false,
+  canEditRevestimento = false,
   isAdmin,
   userName = 'PCP',
   loading,
   onUpdateStageProgress,
   onUpdateLaminadoAp,
+  onUpdateRevestimento,
   onUpdateItemMovement,
   onCancelOrderByNumber,
   onUpdateSectorStatus,
@@ -756,6 +771,9 @@ export function SectorScheduleModule({
       const resolvedLaminadoAp =
         item.laminadoAp ||
         extractLaminadoAp(item.descricao, '', item.opcionais, [item.observacoes]);
+      const resolvedRevestimento =
+        item.revestimento ||
+        extractRevestimento(item.descricao, '', item.opcionais, [item.observacoes]);
 
       entries.push({
         key: item.id,
@@ -767,7 +785,12 @@ export function SectorScheduleModule({
         descricao: item.descricao,
         pintura: item.descricaoPintura || '',
         laminadoAp: resolvedLaminadoAp,
-        opcionais: cleanOptionalDisplay(item.opcionais || '', resolvedLaminadoAp),
+        revestimento: resolvedRevestimento,
+        opcionais: cleanOptionalDisplay(
+          item.opcionais || '',
+          resolvedLaminadoAp,
+          resolvedRevestimento,
+        ),
         observacoes: String(item.observacoes || '').trim(),
         quantidade: item.quantidade,
         upTotal: item.upTotal,
@@ -1140,6 +1163,7 @@ export function SectorScheduleModule({
         !e.descricao.toLowerCase().includes(q) &&
         !e.observacoes.toLowerCase().includes(q) &&
         !e.laminadoAp.toLowerCase().includes(q) &&
+        !e.revestimento.toLowerCase().includes(q) &&
         !e.especificacao.toLowerCase().includes(q) &&
         !e.subConjuntoInstrucao.toLowerCase().includes(q)
       ) {
@@ -1549,6 +1573,7 @@ export function SectorScheduleModule({
           especificacao: r.especificacao,
           pintura: r.pintura,
           laminadoAp: r.laminadoAp,
+          revestimento: r.revestimento,
           opcionais: r.opcionais,
           pesCode: r.pesCode,
           subConjuntoInstrucao: r.subConjuntoInstrucao,
@@ -2037,7 +2062,9 @@ export function SectorScheduleModule({
                           <th className="py-2 px-2.5 w-20">Lote</th>
                           <th className="py-2 px-2.5 min-w-[180px]">Produto / Referência</th>
                           <th className="py-2 px-2.5 min-w-[170px]">
-                            Especificação (Pintura / Opcionais)
+                            {selectedSector === 'tapecaria'
+                              ? 'Especificação (Revestimento / Pintura / Opcionais)'
+                              : 'Especificação (Pintura / Opcionais)'}
                           </th>
                           <th className="py-2 px-2.5 min-w-[185px]">
                             Sub-conjunto / Instrução
@@ -2223,7 +2250,7 @@ export function SectorScheduleModule({
                                   )}
                                 {entry.replacesOrder &&
                                   onCancelOrderByNumber &&
-                                  (canUpdateStatus || isAdmin) &&
+                                  isAdmin &&
                                   countActiveMatchingOrder(entry.replacesOrder, entry.item.id) >
                                     0 && (
                                     <button
@@ -2270,8 +2297,39 @@ export function SectorScheduleModule({
                               </td>
 
                               <td className="py-2 px-2.5 align-top">
-                                {entry.pintura || entry.laminadoAp || entry.opcionais || entry.pesCode ? (
-                                  <div className="space-y-0.5 text-[11px] leading-snug">
+                                {entry.revestimento ||
+                                entry.pintura ||
+                                entry.laminadoAp ||
+                                entry.opcionais ||
+                                entry.pesCode ||
+                                (isAdmin &&
+                                  canEditRevestimento &&
+                                  Boolean(onUpdateRevestimento) &&
+                                  selectedSector === 'tapecaria') ? (
+                                  <div className="space-y-1 text-[11px] leading-snug">
+                                    {(entry.revestimento ||
+                                      (isAdmin &&
+                                        canEditRevestimento &&
+                                        Boolean(onUpdateRevestimento) &&
+                                        selectedSector === 'tapecaria')) && (
+                                      <div>
+                                        <RevestimentoTag
+                                          value={entry.revestimento}
+                                          canEdit={
+                                            isAdmin &&
+                                            canEditRevestimento &&
+                                            Boolean(onUpdateRevestimento)
+                                          }
+                                          allowEmptyAdd={selectedSector === 'tapecaria'}
+                                          onSave={
+                                            onUpdateRevestimento
+                                              ? (nextVal) =>
+                                                  onUpdateRevestimento(entry.item.id, nextVal)
+                                              : undefined
+                                          }
+                                        />
+                                      </div>
+                                    )}
                                     {entry.pintura && (
                                       <div
                                         className={
@@ -2289,9 +2347,9 @@ export function SectorScheduleModule({
                                         <LaminadoApTag
                                           value={entry.laminadoAp}
                                           canEdit={
+                                            isAdmin &&
                                             canEditLaminado &&
-                                            Boolean(onUpdateLaminadoAp) &&
-                                            (isAdmin || entry.item.shippingStatus !== 'embarcado')
+                                            Boolean(onUpdateLaminadoAp)
                                           }
                                           onSave={
                                             onUpdateLaminadoAp
@@ -2436,16 +2494,13 @@ export function SectorScheduleModule({
                                         </span>
                                       </button>
                                     )}
-                                    {onUpdateItemMovement && (
+                                    {onUpdateItemMovement && isAdmin && (
                                       <ItemMovementActions
                                         compact
                                         itemId={entry.item.id}
                                         pedido={entry.pedido}
                                         movement={entry.movement}
-                                        canEdit={
-                                          (canUpdateStatus || isAdmin) &&
-                                          (isAdmin || entry.item.shippingStatus !== 'embarcado')
-                                        }
+                                        canEdit={isAdmin}
                                         matchingReplacedOrderCount={countActiveMatchingOrder(
                                           entry.replacesOrder,
                                           entry.item.id,
@@ -2552,7 +2607,7 @@ export function SectorScheduleModule({
                         {formatInt(entry.quantidade)}
                       </td>
                       <td className="py-2 px-3 text-right whitespace-nowrap">
-                        {onUpdateItemMovement && (canUpdateStatus || isAdmin) && (
+                        {onUpdateItemMovement && isAdmin && (
                           <ItemMovementActions
                             itemId={entry.item.id}
                             pedido={entry.pedido}
@@ -2754,8 +2809,15 @@ export function SectorScheduleModule({
                               )}
                             </td>
                             <td className="py-1.5 px-1.5 text-[10px] text-slate-700 border-r border-slate-200">
-                              {r.pintura || r.laminadoAp || r.opcionais || r.pesCode ? (
+                              {r.revestimento || r.pintura || r.laminadoAp || r.opcionais || r.pesCode ? (
                                 <div className="space-y-0.5 leading-snug">
+                                  {r.revestimento && (
+                                    <div>
+                                      <span className="inline-block px-1.5 py-0.2 bg-teal-50 border border-teal-500 text-teal-950 font-mono text-[9.5px] font-bold rounded-sm">
+                                        Rev.: {r.revestimento}
+                                      </span>
+                                    </div>
+                                  )}
                                   {r.pintura && (
                                     <div>
                                       <strong className="text-slate-800">Pintura:</strong>{' '}
