@@ -658,7 +658,7 @@ export function SectorDashboardModule({
       roleTitle: roleByNormName.get(normalizeEmployeeKey(v.employeeName)) ?? '',
     }));
 
-    // Upcoming absences/vacations starting in the next 15 calendar days (evalDate + 1 through evalDate + 15d)
+    // Upcoming absences/vacations starting in the next 15 calendar days (used ONLY for the top card preventive alert)
     const tomorrowISO = addDaysISO(evalDate, 1);
     const horizonISO = addDaysISO(evalDate, 15);
 
@@ -672,11 +672,53 @@ export function SectorDashboardModule({
       )
       .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
-    const upcomingByNormName = new Map<string, TeamVacationRecord>();
-    for (const v of upcomingIndividuals) {
+    // ALL future individual schedules (no day limit) sorted chronologically for the "Quadro da Equipe" modal
+    const allFutureByNormName = new Map<string, TeamVacationRecord[]>();
+    const allFutureIndividuals = teamVacations
+      .filter(
+        (v) =>
+          isIndividualAbsenceKind(v.kind) &&
+          v.sector === sector &&
+          v.startDate > evalDate,
+      )
+      .sort((a, b) => {
+        const cmpStart = a.startDate.localeCompare(b.startDate);
+        if (cmpStart !== 0) return cmpStart;
+        return (a.endDate || '9999-12-31').localeCompare(b.endDate || '9999-12-31');
+      });
+
+    for (const v of allFutureIndividuals) {
       const key = normalizeEmployeeKey(v.employeeName) || v.id;
-      if (!upcomingByNormName.has(key)) upcomingByNormName.set(key, v);
+      const list = allFutureByNormName.get(key) ?? [];
+      list.push(v);
+      allFutureByNormName.set(key, list);
     }
+
+    const formatFutureScheduleEntry = (
+      rec: TeamVacationRecord,
+    ): { id: string; periodLine: string; notes: string; isFuture: boolean } => {
+      const rangeText = !rec.endDate
+        ? `desde ${formatBRDate(rec.startDate)} (Indeterminado)`
+        : rec.endDate === rec.startDate
+          ? formatBRDate(rec.startDate)
+          : `${formatBRDate(rec.startDate)} a ${formatBRDate(rec.endDate)}`;
+
+      const prefix =
+        rec.kind === 'atestado'
+          ? 'Atestado programado'
+          : rec.kind === 'afastamento'
+            ? 'Afastamento programado'
+            : rec.kind === 'falta_justificada'
+              ? 'Ocorrência programada'
+              : 'Férias programadas';
+
+      return {
+        id: rec.id,
+        periodLine: `${prefix}: ${rangeText}`,
+        notes: rec.notes?.trim() ?? '',
+        isFuture: true,
+      };
+    };
 
     const formatAbsenceStatus = (
       rec: TeamVacationRecord,
@@ -688,7 +730,9 @@ export function SectorDashboardModule({
       const startShort = formatBRShortDate(rec.startDate);
       const endShort = rec.endDate ? formatBRShortDate(rec.endDate) : '';
       const periodLabel = rec.endDate
-        ? `${formatBRDate(rec.startDate)} a ${formatBRDate(rec.endDate)}`
+        ? rec.endDate === rec.startDate
+          ? formatBRDate(rec.startDate)
+          : `${formatBRDate(rec.startDate)} a ${formatBRDate(rec.endDate)}`
         : `Desde ${formatBRDate(rec.startDate)} (Indeterminado)`;
 
       if (rec.kind === 'atestado') {
@@ -736,12 +780,20 @@ export function SectorDashboardModule({
       isAbsent: boolean;
       statusLabel: string;
       statusTone: 'active' | 'vacation' | 'medical' | 'leave' | 'other';
-      periodLabel: string;
-      notes: string;
+      scheduleEntries: Array<{
+        id: string;
+        periodLine: string;
+        notes: string;
+        isFuture: boolean;
+      }>;
     }> = sectorRoster.map((emp) => {
       const normKey = normalizeEmployeeKey(emp.name);
       const activeVac = activeTodayMap.get(normKey);
       if (activeVac) matchedVacKeys.add(normKey);
+
+      const futureEntries = (allFutureByNormName.get(normKey) ?? [])
+        .filter((f) => f.id !== activeVac?.id)
+        .map(formatFutureScheduleEntry);
 
       if (activeVac) {
         const formatted = formatAbsenceStatus(activeVac);
@@ -752,8 +804,15 @@ export function SectorDashboardModule({
           isAbsent: true,
           statusLabel: formatted.statusLabel,
           statusTone: formatted.statusTone,
-          periodLabel: formatted.periodLabel,
-          notes: activeVac.notes?.trim() ?? '',
+          scheduleEntries: [
+            {
+              id: activeVac.id,
+              periodLine: formatted.periodLabel,
+              notes: activeVac.notes?.trim() ?? '',
+              isFuture: false,
+            },
+            ...futureEntries,
+          ],
         };
       }
 
@@ -767,14 +826,20 @@ export function SectorDashboardModule({
             ? `Férias Coletivas (até ${formatBRShortDate(collectiveEndISO)})`
             : 'Férias Coletivas',
           statusTone: 'vacation',
-          periodLabel: collectiveEndISO
-            ? `${formatBRDate(collectiveStartISO)} a ${formatBRDate(collectiveEndISO)}`
-            : formatBRDate(collectiveStartISO),
-          notes: collectiveNotes,
+          scheduleEntries: [
+            {
+              id: `collective_${emp.id}`,
+              periodLine: collectiveEndISO
+                ? `${formatBRDate(collectiveStartISO)} a ${formatBRDate(collectiveEndISO)}`
+                : formatBRDate(collectiveStartISO),
+              notes: collectiveNotes,
+              isFuture: false,
+            },
+            ...futureEntries,
+          ],
         };
       }
 
-      const upcoming = upcomingByNormName.get(normKey);
       return {
         id: emp.id,
         name: emp.name,
@@ -782,16 +847,16 @@ export function SectorDashboardModule({
         isAbsent: false,
         statusLabel: 'Ativo',
         statusTone: 'active',
-        periodLabel: upcoming
-          ? `Próxima saída: ${TEAM_ABSENCE_SHORT_LABELS[upcoming.kind]} em ${formatBRDate(upcoming.startDate)}`
-          : '',
-        notes: upcoming?.notes?.trim() ?? '',
+        scheduleEntries: futureEntries,
       };
     });
 
     for (const [normKey, vac] of activeTodayMap.entries()) {
       if (matchedVacKeys.has(normKey)) continue;
       const formatted = formatAbsenceStatus(vac);
+      const futureEntries = (allFutureByNormName.get(normKey) ?? [])
+        .filter((f) => f.id !== vac.id)
+        .map(formatFutureScheduleEntry);
       rosterDetails.push({
         id: `vac_${vac.id}`,
         name: vac.employeeName,
@@ -799,8 +864,15 @@ export function SectorDashboardModule({
         isAbsent: true,
         statusLabel: formatted.statusLabel,
         statusTone: formatted.statusTone,
-        periodLabel: formatted.periodLabel,
-        notes: vac.notes?.trim() ?? '',
+        scheduleEntries: [
+          {
+            id: vac.id,
+            periodLine: formatted.periodLabel,
+            notes: vac.notes?.trim() ?? '',
+            isFuture: false,
+          },
+          ...futureEntries,
+        ],
       });
     }
 
@@ -912,11 +984,14 @@ export function SectorDashboardModule({
   const filteredTeamDetails = useMemo(() => {
     const q = teamSearch.trim().toLowerCase();
     if (!q) return workforceStatus.rosterDetails;
-    return workforceStatus.rosterDetails.filter((m) =>
-      `${m.name} ${m.roleTitle} ${m.statusLabel} ${m.periodLabel} ${m.notes}`
+    return workforceStatus.rosterDetails.filter((m) => {
+      const schedulesText = m.scheduleEntries
+        .map((e) => `${e.periodLine} ${e.notes}`)
+        .join(' ');
+      return `${m.name} ${m.roleTitle} ${m.statusLabel} ${schedulesText}`
         .toLowerCase()
-        .includes(q),
-    );
+        .includes(q);
+    });
   }, [workforceStatus.rosterDetails, teamSearch]);
 
   // Aggregate daily production logs within periodBounds (across ALL projectedItems so production logged inside this period counts even if the batch ships next month)
@@ -2049,17 +2124,32 @@ export function SectorDashboardModule({
                               {member.statusLabel}
                             </span>
                           </td>
-                          <td className="py-2.5 px-4 text-slate-600">
-                            {member.periodLabel || member.notes ? (
-                              <div className="space-y-0.5">
-                                {member.periodLabel && (
-                                  <div className="font-mono text-[11px] text-slate-700">
-                                    {member.periodLabel}
+                          <td className="py-2.5 px-4 text-slate-600 align-top">
+                            {member.scheduleEntries.length > 0 ? (
+                              <div className="space-y-1.5">
+                                {member.scheduleEntries.map((entry, idx) => (
+                                  <div
+                                    key={`${entry.id}_${idx}`}
+                                    className={
+                                      idx > 0 ? 'pt-1.5 border-t border-slate-100 space-y-0.5' : 'space-y-0.5'
+                                    }
+                                  >
+                                    <div
+                                      className={`text-[11px] leading-snug ${
+                                        entry.isFuture
+                                          ? 'text-slate-700 font-medium'
+                                          : 'font-mono text-slate-800 font-medium'
+                                      }`}
+                                    >
+                                      {entry.periodLine}
+                                    </div>
+                                    {entry.notes && (
+                                      <div className="text-[11px] text-slate-500 leading-snug">
+                                        {entry.notes}
+                                      </div>
+                                    )}
                                   </div>
-                                )}
-                                {member.notes && (
-                                  <div className="text-[11px] text-slate-500">{member.notes}</div>
-                                )}
+                                ))}
                               </div>
                             ) : (
                               <span className="text-slate-400">—</span>
