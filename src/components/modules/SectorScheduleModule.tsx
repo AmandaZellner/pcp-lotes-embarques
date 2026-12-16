@@ -39,6 +39,7 @@ import type {
 import {
   getActiveItemOccurrences,
   getActiveMissingMaterialAlerts,
+  getSectorDisplayName,
   getSectorStatusOptions,
   getSupplySectorLabel,
   isSectorOpCompleted,
@@ -2124,7 +2125,7 @@ export function SectorScheduleModule({
                                         <span>
                                           Ocorrência registrada
                                           {selectedSector === 'ALL'
-                                            ? ` · ${PRODUCTION_SECTOR_LABELS[occ.sector]}`
+                                            ? ` · ${getSectorDisplayName(occ.sector)}`
                                             : `: ${occ.occurrence.reasonLabel}`}
                                         </span>
                                       </button>
@@ -2143,7 +2144,7 @@ export function SectorScheduleModule({
                                           <strong>
                                             Falta MP
                                             {selectedSector === 'ALL'
-                                              ? ` (${PRODUCTION_SECTOR_LABELS[mp.sector]})`
+                                              ? ` (${getSectorDisplayName(mp.sector)})`
                                               : ''}
                                             :
                                           </strong>{' '}

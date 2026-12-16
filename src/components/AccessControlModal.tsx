@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  canonicalizeSectorKey,
   ROLE_META,
   SECTOR_LEADER_OPTIONS,
   type SectorAccessRecord,
@@ -95,10 +96,16 @@ export function AccessControlModal({
   const hydrateDrafts = useCallback((list: SectorAccessRecord[]) => {
     const next: Record<string, RowDraft> = {};
     for (const rec of list) {
+      let resolvedSector = rec.sector || ROLE_META[rec.role].sector;
+      if (rec.role === 'producao') {
+        const canon = canonicalizeSectorKey(rec.sector);
+        const matched = SECTOR_LEADER_OPTIONS.find((o) => o.sector === canon);
+        if (matched) resolvedSector = matched.label;
+      }
       next[rec.id] = {
         displayName: rec.displayName,
         role: rec.role,
-        sector: rec.sector || ROLE_META[rec.role].sector,
+        sector: resolvedSector,
         password: rec.passwordPreview ?? '',
         showPassword: false,
         dirty: false,
@@ -541,7 +548,6 @@ export function AccessControlModal({
                           {opt.label}
                         </option>
                       ))}
-                      <option value="Produção">Produção (Geral)</option>
                     </select>
                   </div>
                 )}
@@ -723,7 +729,12 @@ export function AccessControlModal({
                                           {opt.label}
                                         </option>
                                       ))}
-                                      <option value="Produção">Produção (Geral)</option>
+                                      {draft.sector &&
+                                        !SECTOR_LEADER_OPTIONS.some(
+                                          (o) => o.label === draft.sector,
+                                        ) && (
+                                          <option value={draft.sector}>{draft.sector}</option>
+                                        )}
                                     </select>
                                   )}
                                 </>

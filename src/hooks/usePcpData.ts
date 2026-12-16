@@ -19,9 +19,9 @@ import {
   DEFAULT_PCP_GOAL_SETTINGS,
   DEFAULT_STAFF_DIRECTORY,
   emailToSlug,
+  getSectorDisplayName,
   getSupplySectorLabel,
   isSectorOpCompleted,
-  PRODUCTION_SECTOR_LABELS,
   ROLE_META,
   sanitizeDocId,
   SECTOR_OCCURRENCE_REASONS,
@@ -36,9 +36,9 @@ import {
   type InterSectorRequest,
   type InterSectorRequestLogEntry,
   type InterSectorRequestStatus,
+  type OperationalSectorKey,
   type PcpGoalSettings,
   type ProductionBatch,
-  type ProductionSector,
   type ProductionStatus,
   type ProductRouting,
   type QueueStatus,
@@ -2643,7 +2643,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const commitSectorOperationState = useCallback(
     async (
       item: BatchItem,
-      sector: ProductionSector,
+      sector: OperationalSectorKey,
       nextOp: SectorOperationState,
       routingStagesOverride?: RoutingStage[],
     ) => {
@@ -2653,7 +2653,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
           ? routingStagesOverride
           : item.routingStages ?? [];
 
-      const nextSectorOps: Partial<Record<ProductionSector, SectorOperationState>> = {
+      const nextSectorOps: Partial<Record<string, SectorOperationState>> = {
         ...(item.sectorOperations ?? {}),
         [sector]: nextOp,
       };
@@ -2710,7 +2710,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const updateSectorOperationStatus = useCallback(
     async (
       item: BatchItem,
-      sector: ProductionSector,
+      sector: OperationalSectorKey,
       nextStatus: SectorOperationStatus,
       options?: {
         missingMaterialNote?: string;
@@ -2789,7 +2789,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const createInterSectorMaterialRequest = useCallback(
     async (
       item: BatchItem,
-      fromSector: ProductionSector,
+      fromSector: OperationalSectorKey,
       input: {
         toSector: string;
         missingDescription: string;
@@ -2806,26 +2806,27 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
       const actorName = truncateStr(input.userName || 'Produção', 120);
       const cleanDesc = truncateStr(input.missingDescription, 400);
       const cleanToSector = truncateStr(input.toSector, 64);
-      if (!cleanDesc || !cleanToSector) return;
+      const cleanFromSector = truncateStr(fromSector, 64);
+      if (!cleanDesc || !cleanToSector || !cleanFromSector) return;
 
       const toSectorLabel = truncateStr(getSupplySectorLabel(cleanToSector), 64);
-      const fromSectorLabel = truncateStr(PRODUCTION_SECTOR_LABELS[fromSector], 64);
+      const fromSectorLabel = truncateStr(getSectorDisplayName(cleanFromSector), 64);
       const requestedQty = Math.max(
         1,
         Math.min(100000, Math.round(Number(input.requestedQty) || 1)),
       );
 
-      const prevOp = item.sectorOperations?.[fromSector];
+      const prevOp = item.sectorOperations?.[cleanFromSector];
       const existingOpen = interSectorRequests.find(
         (r) =>
           r.status !== 'concluido' &&
           ((prevOp?.missingMaterialRequestId && r.id === prevOp.missingMaterialRequestId) ||
-            (r.itemId === item.id && r.fromSector === fromSector)),
+            (r.itemId === item.id && r.fromSector === cleanFromSector)),
       );
 
       const requestId =
         existingOpen?.id ??
-        sanitizeDocId(`isr_${fromSector}_${item.id}_${Date.now().toString(36)}`);
+        sanitizeDocId(`isr_${cleanFromSector}_${item.id}_${Date.now().toString(36)}`);
 
       const stages =
         input.routingStages && input.routingStages.length > 0
@@ -2855,9 +2856,9 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
         updatedByName: actorName,
       };
 
-      const nextSectorOps: Partial<Record<ProductionSector, SectorOperationState>> = {
+      const nextSectorOps: Partial<Record<string, SectorOperationState>> = {
         ...(item.sectorOperations ?? {}),
-        [fromSector]: nextOp,
+        [cleanFromSector]: nextOp,
       };
 
       const nextStageProgress: Record<string, StageStatus> = { ...(item.stageProgress ?? {}) };
@@ -3050,7 +3051,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
             updatedByName: actorName,
           };
 
-          const nextSectorOps: Partial<Record<ProductionSector, SectorOperationState>> = {
+          const nextSectorOps: Partial<Record<string, SectorOperationState>> = {
             ...(targetItem.sectorOperations ?? {}),
             [request.fromSector]: nextOp,
           };
@@ -3088,7 +3089,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const logSectorProduction = useCallback(
     async (
       item: BatchItem,
-      sector: ProductionSector,
+      sector: OperationalSectorKey,
       input: {
         producedNow: number;
         reworkQty: number;
@@ -3174,7 +3175,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const reportSectorOccurrence = useCallback(
     async (
       item: BatchItem,
-      sector: ProductionSector,
+      sector: OperationalSectorKey,
       input: {
         reason: SectorOccurrenceReason;
         notes: string;
@@ -3230,7 +3231,7 @@ export function usePcpData(uid: string | null, realRole: UserRole) {
   const resolveSectorOccurrence = useCallback(
     async (
       item: BatchItem,
-      sector: ProductionSector,
+      sector: OperationalSectorKey,
       userName: string,
       routingStages?: RoutingStage[],
     ) => {

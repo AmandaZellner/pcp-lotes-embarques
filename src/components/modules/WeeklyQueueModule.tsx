@@ -37,6 +37,7 @@ import {
   ALL_ROUTING_SECTORS,
   getActiveItemOccurrences,
   getActiveMissingMaterialAlerts,
+  getSectorDisplayName,
   PRODUCTION_SECTOR_LABELS,
   QUEUE_STATUS_LABELS,
   STAGE_STATUS_LABELS,
@@ -1519,23 +1520,23 @@ export function WeeklyQueueModule({
             {getActiveItemOccurrences(entry.item).map(({ sector: occSec, occurrence }) => (
               <span
                 key={`occ_${occSec}`}
-                title={`${PRODUCTION_SECTOR_LABELS[occSec]} — ${occurrence.reasonLabel}${
+                title={`${getSectorDisplayName(occSec)} — ${occurrence.reasonLabel}${
                   occurrence.notes ? `: ${occurrence.notes}` : ''
                 } (${occurrence.reportedByName})`}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded-sm"
               >
                 <AlertOctagon className="w-2.5 h-2.5 shrink-0" />
-                Ocorrência registrada · {PRODUCTION_SECTOR_LABELS[occSec]}
+                Ocorrência registrada · {getSectorDisplayName(occSec)}
               </span>
             ))}
             {getActiveMissingMaterialAlerts(entry.item).map(({ sector: mpSec, note }) => (
               <span
                 key={`mp_${mpSec}`}
-                title={`Falta de matéria-prima em ${PRODUCTION_SECTOR_LABELS[mpSec]}: ${note}`}
+                title={`Falta de matéria-prima em ${getSectorDisplayName(mpSec)}: ${note}`}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-950 border border-amber-300 rounded-sm"
               >
                 <PackageX className="w-2.5 h-2.5 text-amber-700 shrink-0" />
-                Falta MP ({PRODUCTION_SECTOR_LABELS[mpSec]}): {note}
+                Falta MP ({getSectorDisplayName(mpSec)}): {note}
               </span>
             ))}
           </div>

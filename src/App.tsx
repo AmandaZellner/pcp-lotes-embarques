@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   ArrowRight,
   BarChart3,
@@ -28,6 +29,7 @@ import { WeeklyQueueModule } from './components/modules/WeeklyQueueModule';
 import { SectorScheduleModule } from './components/modules/SectorScheduleModule';
 import { SectorOperationsModule } from './components/modules/SectorOperationsModule';
 import { SectorDashboardModule } from './components/modules/SectorDashboardModule';
+import { InterSectorOccurrencesModule } from './components/modules/InterSectorOccurrencesModule';
 import { FactoryCalendarModule } from './components/modules/FactoryCalendarModule';
 import { ImportScheduleModule } from './components/modules/ImportScheduleModule';
 import { BiDashboardModule } from './components/modules/BiDashboardModule';
@@ -35,11 +37,13 @@ import { AccessControlModal } from './components/AccessControlModal';
 import { CalendarVacationModal } from './components/CalendarVacationModal';
 import { FulfillInterSectorModal } from './components/InterSectorPendenciesPanel';
 import {
+  canonicalizeSectorKey,
   getActiveMissingMaterialAlerts,
-  PRODUCTION_SECTOR_LABELS,
+  getSectorDisplayName,
   ROLE_META,
+  SECTOR_LEADER_OPTIONS,
   type InterSectorRequest,
-  type ProductionSector,
+  type OperationalSectorKey,
   type UserRole,
 } from './types/pcp';
 import {
@@ -54,8 +58,10 @@ type PrimaryTab =
   | 'weekly_queue'
   | 'sector_schedule'
   | 'bi_dashboard'
-  | 'calendar_import';
+  | 'calendar_import'
+  | 'occurrences';
 type CalendarImportSubTab = 'import' | 'calendar';
+type SectorLeaderTab = 'operations' | 'dashboard' | 'occurrences';
 
 const SIDEBAR_TABS: Array<{
   key: PrimaryTab;
@@ -98,6 +104,13 @@ const SIDEBAR_TABS: Array<{
     label: 'Calendário & Importação',
     breadcrumb: 'Calendário & Importação',
     icon: CalendarDays,
+  },
+  {
+    key: 'occurrences',
+    number: '6.',
+    label: 'Ocorrências & Pendências',
+    breadcrumb: 'Ocorrências & Pendências',
+    icon: AlertOctagon,
   },
 ];
 
@@ -397,9 +410,9 @@ function WorkspaceShell() {
 
   const [activeTab, setActiveTab] = useState<PrimaryTab>('batches');
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarImportSubTab>('import');
-  const [sectorLeaderTab, setSectorLeaderTab] = useState<'operations' | 'dashboard'>('operations');
+  const [sectorLeaderTab, setSectorLeaderTab] = useState<SectorLeaderTab>('operations');
   const [biSubTab, setBiSubTab] = useState<'overview' | 'sector'>('overview');
-  const [biDashboardSector, setBiDashboardSector] = useState<ProductionSector>('tampos');
+  const [biDashboardSector, setBiDashboardSector] = useState<OperationalSectorKey>('tampos');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [calendarModalOpen, setCalendarModalOpen] = useState(false);
@@ -409,6 +422,10 @@ function WorkspaceShell() {
   const [showAllMpAlerts, setShowAllMpAlerts] = useState(false);
   const [pcpFulfillTarget, setPcpFulfillTarget] = useState<InterSectorRequest | null>(null);
   const [importVersion, setImportVersion] = useState(0);
+
+  useEffect(() => {
+    setSectorLeaderTab('operations');
+  }, [effectiveSector]);
 
   const pcpData = usePcpData(user && profile ? user.uid : null, realRole);
 
@@ -469,7 +486,7 @@ function WorkspaceShell() {
           lote: item.lote,
           produto: item.produto,
           descricao: item.descricao,
-          fromSectorLabel: PRODUCTION_SECTOR_LABELS[al.sector],
+          fromSectorLabel: getSectorDisplayName(al.sector),
           toSectorLabel: al.responsibleSectorLabel,
           material: al.note || 'Matéria-prima não especificada',
           requestedQty: al.missingQty,
@@ -480,6 +497,17 @@ function WorkspaceShell() {
     }
     return list;
   }, [pcpData.interSectorRequests, pcpData.batchItems]);
+
+  // Live count of open inter-sector requests waiting for THIS Sector Leader's sector to fulfill
+  const sectorIncomingOpenCount = useMemo(() => {
+    if (!effectiveSector) return 0;
+    const secCanon = canonicalizeSectorKey(effectiveSector) || effectiveSector;
+    return pcpData.interSectorRequests.filter(
+      (r) =>
+        r.status !== 'concluido' &&
+        (canonicalizeSectorKey(r.toSector) || r.toSector) === secCanon,
+    ).length;
+  }, [effectiveSector, pcpData.interSectorRequests]);
 
   const openCalendarModalOn = (tab: 'holidays' | 'vacations' | 'headcount' = 'holidays') => {
     setCalendarModalTab(tab);
@@ -505,9 +533,11 @@ function WorkspaceShell() {
     setActiveTab('calendar_import');
   };
 
+  const effectiveSectorLabel = effectiveSector ? getSectorDisplayName(effectiveSector) : '';
+
   const effectiveRoleDisplayLabel =
     isSectorLeaderView && effectiveSector
-      ? `Líder de Setor · ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+      ? `Líder de Setor · ${effectiveSectorLabel}`
       : ROLE_META[effectiveRole].label;
 
   const previewSelectValue = previewRole
@@ -522,7 +552,7 @@ function WorkspaceShell() {
       return;
     }
     if (rawVal.startsWith('producao:')) {
-      const sec = rawVal.split(':')[1] as ProductionSector;
+      const sec = rawVal.slice('producao:'.length) as OperationalSectorKey;
       setPreviewRole('producao', sec);
       return;
     }
@@ -545,11 +575,11 @@ function WorkspaceShell() {
         </button>
       </div>
 
-      {/* Navigation: Locked to Sector Operational View for Sector Leaders, Full 5-Tab Navigation for PCP */}
-      <nav className="flex-1 px-3 py-5 space-y-1.5" aria-label="Menu Principal PCP">
+      {/* Navigation: Locked to 3-Tab Sector View for ALL Sector Leaders, Full 6-Tab Navigation for PCP */}
+      <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto" aria-label="Menu Principal PCP">
         {isSectorLeaderView && effectiveSector ? (
-          <div className="space-y-2">
-            <div className="px-3 text-[11px] font-medium text-slate-400">
+          <div className="space-y-1.5">
+            <div className="px-3 pb-1 text-[11px] font-medium text-slate-400">
               Operação do Setor
             </div>
             <button
@@ -566,9 +596,7 @@ function WorkspaceShell() {
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <Factory className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  Setor {PRODUCTION_SECTOR_LABELS[effectiveSector]}
-                </span>
+                <span className="truncate">Operação {effectiveSectorLabel}</span>
               </span>
             </button>
             <button
@@ -585,19 +613,41 @@ function WorkspaceShell() {
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <BarChart3 className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  Dashboard {PRODUCTION_SECTOR_LABELS[effectiveSector]}
-                </span>
+                <span className="truncate">Dashboard {effectiveSectorLabel}</span>
               </span>
             </button>
-            <div className="px-3 pt-2.5 text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80">
-              Visão dedicada de apontamento e acompanhamento do setor conectada em tempo real ao PCP. Configurações, metas e calendário permanecem exclusivos do PCP.
+            <button
+              type="button"
+              onClick={() => {
+                setSectorLeaderTab('occurrences');
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                sectorLeaderTab === 'occurrences'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <AlertOctagon className="w-4 h-4 shrink-0" />
+                <span className="truncate">Ocorrências &amp; Pendências</span>
+              </span>
+              {sectorIncomingOpenCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-orange-600 text-white rounded-sm tabular-nums shrink-0">
+                  {sectorIncomingOpenCount}
+                </span>
+              )}
+            </button>
+            <div className="px-3 pt-2.5 mt-2 text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80">
+              Visão dedicada de operação, indicadores e atendimento de ocorrências do setor{' '}
+              <strong className="text-slate-300">{effectiveSectorLabel}</strong> conectada em tempo real ao PCP.
             </div>
           </div>
         ) : (
           SIDEBAR_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.key;
+            const showOpenBadge = tab.key === 'occurrences' && pcpMissingMaterialAlerts.length > 0;
 
             return (
               <button
@@ -619,6 +669,11 @@ function WorkspaceShell() {
                     {tab.number} {tab.label}
                   </span>
                 </span>
+                {showOpenBadge && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-orange-600 text-white rounded-sm tabular-nums shrink-0">
+                    {pcpMissingMaterialAlerts.length}
+                  </span>
+                )}
               </button>
             );
           })
@@ -643,16 +698,19 @@ function WorkspaceShell() {
               className="w-full px-2.5 py-1.5 text-xs bg-slate-800 border border-slate-700 text-slate-100 rounded-md focus:outline-none focus:border-blue-500"
             >
               <option value="admin_pcp">Admin PCP (Real)</option>
-              <option value="producao:tampos">Líder de Setor: Tampos</option>
-              <option value="producao:marcenaria">Líder de Setor: Marcenaria</option>
-              <option value="producao:montagem">Líder de Setor: Montagem</option>
-              <option value="producao:pintura">Líder de Setor: Pintura</option>
-              <option value="producao:tapecaria">Líder de Setor: Tapeçaria</option>
-              <option value="producao">Produção (Visão Geral)</option>
-              <option value="gerencia">Gerência (Somente Leitura)</option>
-              <option value="compras">Compras</option>
-              <option value="engenharia">Engenharia</option>
-              <option value="expedicao">Expedição</option>
+              <optgroup label="Líderes de Setor">
+                {SECTOR_LEADER_OPTIONS.map((opt) => (
+                  <option key={opt.sector} value={`producao:${opt.sector}`}>
+                    Líder: {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Outros Perfis">
+                <option value="gerencia">Gerência (Somente Leitura)</option>
+                <option value="compras">Compras</option>
+                <option value="engenharia">Engenharia</option>
+                <option value="expedicao">Expedição</option>
+              </optgroup>
             </select>
           </div>
         )}
@@ -757,8 +815,10 @@ function WorkspaceShell() {
               <span className="text-slate-900 font-medium truncate">
                 {isSectorLeaderView && effectiveSector
                   ? sectorLeaderTab === 'dashboard'
-                    ? `Dashboard · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
-                    : `Operação · Setor ${PRODUCTION_SECTOR_LABELS[effectiveSector]}`
+                    ? `Dashboard · Setor ${effectiveSectorLabel}`
+                    : sectorLeaderTab === 'occurrences'
+                      ? `Ocorrências & Pendências · Setor ${effectiveSectorLabel}`
+                      : `Operação · Setor ${effectiveSectorLabel}`
                   : currentTabMeta.breadcrumb}
               </span>
             </div>
@@ -808,6 +868,18 @@ function WorkspaceShell() {
                 onOpenCalendarModal={() => openCalendarModalOn('vacations')}
                 loading={pcpData.loadingData}
               />
+            ) : sectorLeaderTab === 'occurrences' ? (
+              <InterSectorOccurrencesModule
+                mode="sector"
+                sector={effectiveSector}
+                interSectorRequests={pcpData.interSectorRequests}
+                batchItems={pcpData.batchItems}
+                canFulfill={permissions.canEditProduction}
+                userName={profile.displayName}
+                loading={pcpData.loadingData}
+                onFulfillRequest={pcpData.fulfillInterSectorRequest}
+                onGoToSectorOperations={() => setSectorLeaderTab('operations')}
+              />
             ) : (
               <SectorOperationsModule
                 sector={effectiveSector}
@@ -828,12 +900,13 @@ function WorkspaceShell() {
                 onReportSectorOccurrence={pcpData.reportSectorOccurrence}
                 onResolveSectorOccurrence={pcpData.resolveSectorOccurrence}
                 onUpdateLaminadoAp={pcpData.updateItemLaminadoAp}
+                onOpenOccurrencesTab={() => setSectorLeaderTab('occurrences')}
               />
             )
           ) : (
             <>
               {/* Real-Time PCP Alert Panel: Pendências Intersetoriais & Falta de Matéria-Prima */}
-              {pcpMissingMaterialAlerts.length > 0 && (
+              {pcpMissingMaterialAlerts.length > 0 && activeTab !== 'occurrences' && (
                 <div className="no-print mb-4 bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 rounded-lg p-3.5 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/80">
                     <div className="flex items-center gap-2 min-w-0">
@@ -856,16 +929,14 @@ function WorkspaceShell() {
                             : `Ver todos (${pcpMissingMaterialAlerts.length})`}
                         </button>
                       )}
-                      {activeTab !== 'sector_schedule' && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('sector_schedule')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200/70 hover:bg-amber-200 rounded cursor-pointer whitespace-nowrap"
-                        >
-                          Abrir Programação por Setor
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('occurrences')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200/70 hover:bg-amber-200 rounded cursor-pointer whitespace-nowrap"
+                      >
+                        Abrir Ocorrências &amp; Pendências
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
                     </div>
                   </div>
                   <div className="mt-2 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
@@ -1061,7 +1132,7 @@ function WorkspaceShell() {
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Dashboard do Setor ({PRODUCTION_SECTOR_LABELS[biDashboardSector]})
+                    Dashboard do Setor ({getSectorDisplayName(biDashboardSector)})
                   </button>
                 </div>
 
@@ -1175,6 +1246,19 @@ function WorkspaceShell() {
                 />
               )}
             </div>
+          )}
+
+          {/* TAB 6: Ocorrências & Pendências (Consolidado PCP / Gerência) */}
+          {activeTab === 'occurrences' && (
+            <InterSectorOccurrencesModule
+              mode="pcp"
+              interSectorRequests={pcpData.interSectorRequests}
+              batchItems={pcpData.batchItems}
+              canFulfill={permissions.canManageBatches || permissions.canEditProduction}
+              userName={profile.displayName}
+              loading={pcpData.loadingData}
+              onFulfillRequest={pcpData.fulfillInterSectorRequest}
+            />
           )}
             </>
           )}

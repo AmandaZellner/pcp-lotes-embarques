@@ -10,12 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import {
-  PRODUCTION_SECTOR_LABELS,
+  getSectorDisplayName,
   SECTOR_OCCURRENCE_REASONS,
   SECTOR_OPERATION_STATUS_LABELS,
   SUPPLY_RESPONSIBLE_SECTORS,
   type BatchItem,
-  type ProductionSector,
+  type OperationalSectorKey,
   type SectorOccurrenceReason,
   type SectorOperationState,
   type SectorOperationStatus,
@@ -47,7 +47,7 @@ export interface MissingMaterialConfirmPayload {
 interface MissingMaterialModalProps {
   open: boolean;
   item: BatchItem | null;
-  sector: ProductionSector;
+  sector: OperationalSectorKey;
   initialNote?: string;
   initialResponsibleSector?: string;
   defaultMissingQty?: number;
@@ -107,7 +107,7 @@ export function MissingMaterialModal({
   if (!open || !item) return null;
 
   const pedido = getPrimaryOrderNumber(item);
-  const sectorLabel = PRODUCTION_SECTOR_LABELS[sector];
+  const sectorLabel = getSectorDisplayName(sector);
   const productionSectors = SUPPLY_RESPONSIBLE_SECTORS.filter(
     (s) => s.group === 'producao' && (s.key !== sector || s.key === responsibleSector),
   );
@@ -312,7 +312,7 @@ export function MissingMaterialModal({
 interface SectorReportingModalProps {
   open: boolean;
   item: BatchItem | null;
-  sector: ProductionSector;
+  sector: OperationalSectorKey;
   nextSectorHint?: string;
   initialTab?: 'producao' | 'ocorrencia';
   userName: string;
@@ -453,7 +453,7 @@ export function SectorReportingModal({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <span className="font-semibold text-blue-700">
-                Setor {PRODUCTION_SECTOR_LABELS[sector]}
+                Setor {getSectorDisplayName(sector)}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono font-semibold text-slate-800">Pedido {pedido}</span>
@@ -807,7 +807,7 @@ export function SectorReportingModal({
 
               <form onSubmit={handleSubmitOccurrence} className="space-y-4">
                 <div className="text-xs text-slate-600 leading-relaxed">
-                  Registre quando o setor <strong>{PRODUCTION_SECTOR_LABELS[sector]}</strong> não conseguir entregar este item no prazo do PCP. Um alerta vermelho será exibido imediatamente na Fila Semanal e no Dashboard BI do PCP.
+                  Registre quando o setor <strong>{getSectorDisplayName(sector)}</strong> não conseguir entregar este item no prazo do PCP. Um alerta vermelho será exibido imediatamente na Fila Semanal e no Dashboard BI do PCP.
                 </div>
 
                 <div className="space-y-1.5">

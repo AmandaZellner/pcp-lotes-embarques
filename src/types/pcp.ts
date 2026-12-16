@@ -126,6 +126,13 @@ export type ProductionSector =
   | 'expedicao'
   | 'almoxarifado';
 
+/**
+ * Operational sector identifier covering both the 7 core routing stages
+ * and all extended factory sectors (Usinagem, Preparação, Serraria / Corte, etc.)
+ * as well as custom sector names registered in Access Control or Calendar.
+ */
+export type OperationalSectorKey = ProductionSector | (string & {});
+
 export type RoutingStepCode = 'A' | 'B' | 'C' | 'D' | 'E';
 
 export type StageStatus = 'pendente' | 'em_andamento' | 'concluido';
@@ -214,7 +221,7 @@ export interface InterSectorRequest {
   uf: string;
   productionDeadlineISO: string;
   shippingDeadlineISO: string;
-  fromSector: ProductionSector;
+  fromSector: OperationalSectorKey;
   fromSectorLabel: string;
   toSector: string;
   toSectorLabel: string;
@@ -487,7 +494,7 @@ export interface BatchItem {
   etapaE?: string;
   routingStages?: RoutingStage[];
   stageProgress?: Record<string, StageStatus>;
-  sectorOperations?: Partial<Record<ProductionSector, SectorOperationState>>;
+  sectorOperations?: Partial<Record<string, SectorOperationState>>;
   tenantId: string;
   createdBy: string;
   updatedBy: string;
@@ -694,7 +701,7 @@ export const PRODUCTION_SECTOR_LABELS: Record<ProductionSector, string> = {
   marcenaria: 'Marcenaria',
   tampos: 'Tampos',
   montagem: 'Montagem',
-  pintura: 'Pintura',
+  pintura: 'Retoque / Pintura',
   tapecaria: 'Tapeçaria',
   expedicao: 'Expedição',
   almoxarifado: 'Almoxarifado',
@@ -809,36 +816,113 @@ export const DEFAULT_STAFF_DIRECTORY: Array<{
 ];
 
 export const SECTOR_LEADER_OPTIONS: Array<{
-  sector: ProductionSector;
+  sector: OperationalSectorKey;
   label: string;
 }> = [
   { sector: 'tampos', label: 'Tampos' },
   { sector: 'marcenaria', label: 'Marcenaria' },
+  { sector: 'usinagem', label: 'Usinagem' },
+  { sector: 'preparacao', label: 'Preparação' },
+  { sector: 'serraria_corte', label: 'Serraria / Corte' },
+  { sector: 'lixacao', label: 'Lixação' },
   { sector: 'montagem', label: 'Montagem' },
-  { sector: 'pintura', label: 'Pintura' },
+  { sector: 'pintura', label: 'Retoque / Pintura' },
   { sector: 'tapecaria', label: 'Tapeçaria' },
+  { sector: 'embalagem', label: 'Embalagem' },
   { sector: 'almoxarifado', label: 'Almoxarifado' },
   { sector: 'expedicao', label: 'Expedição' },
+  { sector: 'manutencao', label: 'Manutenção' },
+  { sector: 'ferramentaria', label: 'Ferramentaria' },
+  { sector: 'qualidade', label: 'Qualidade' },
 ];
+
+/**
+ * Normalizes any raw sector name, label, username, or key into its canonical operational sector key.
+ * E.g. "Usinagem" / "lider.usinagem" -> "usinagem", "Retoque / Pintura" -> "pintura",
+ * "Tampos" -> "tampos", custom sector -> preserved trimmed string.
+ */
+export function canonicalizeSectorKey(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const norm = trimmed
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (!norm || norm === 'producao' || norm === 'todos' || norm === 'geral' || norm === 'pcp') {
+    return '';
+  }
+  if (norm.includes('tampo')) return 'tampos';
+  if (norm.includes('usinag')) return 'usinagem';
+  if (norm.includes('marcen')) return 'marcenaria';
+  if (norm.includes('montag')) return 'montagem';
+  if (norm.includes('pintur') || norm.includes('retoque') || norm.includes('lustra')) return 'pintura';
+  if (norm.includes('tapec')) return 'tapecaria';
+  if (norm.includes('prepar')) return 'preparacao';
+  if (norm.includes('serrar') || norm.includes('corte')) return 'serraria_corte';
+  if (norm.includes('lixac')) return 'lixacao';
+  if (norm.includes('embalag')) return 'embalagem';
+  if (norm.includes('almox')) return 'almoxarifado';
+  if (norm.includes('exped')) return 'expedicao';
+  if (norm.includes('manut')) return 'manutencao';
+  if (norm.includes('ferram')) return 'ferramentaria';
+  if (norm.includes('qualid')) return 'qualidade';
+  if (norm.includes('compra') || norm.includes('suprim')) return 'compras_suprimentos';
+  if (norm.includes('engenh')) return 'pcp_engenharia';
+  if (norm.includes('admin')) return 'administrativo';
+  return trimmed;
+}
+
+export function getSectorDisplayName(sectorKey?: string | null): string {
+  const raw = String(sectorKey ?? '').trim();
+  if (!raw) return 'Setor';
+  const canonical = canonicalizeSectorKey(raw) || raw;
+  const fromLeader = SECTOR_LEADER_OPTIONS.find((s) => s.sector === canonical);
+  if (fromLeader) return fromLeader.label;
+  if (canonical in PRODUCTION_SECTOR_LABELS) {
+    return PRODUCTION_SECTOR_LABELS[canonical as ProductionSector];
+  }
+  if (canonical in CALENDAR_SCOPE_LABELS) {
+    return CALENDAR_SCOPE_LABELS[canonical as StandardCalendarScope];
+  }
+  return getSupplySectorLabel(canonical);
+}
 
 export function resolveLinkedProductionSector(
   role: UserRole,
   sectorRaw?: string | null,
-): ProductionSector | null {
+  fallbackHints?: Array<string | null | undefined>,
+): OperationalSectorKey | null {
   if (role !== 'producao') return null;
-  const norm = String(sectorRaw || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toLowerCase();
-  if (!norm || norm === 'producao' || norm === 'todos' || norm === 'geral') return null;
-  if (norm.includes('tampo')) return 'tampos';
-  if (norm.includes('marcen')) return 'marcenaria';
-  if (norm.includes('montag')) return 'montagem';
-  if (norm.includes('pintur')) return 'pintura';
-  if (norm.includes('tapec')) return 'tapecaria';
-  if (norm.includes('almox')) return 'almoxarifado';
-  if (norm.includes('exped')) return 'expedicao';
+
+  const fromSector = canonicalizeSectorKey(sectorRaw);
+  if (fromSector) return fromSector;
+
+  // Fallback for accounts created with generic sector "Produção" whose username/displayName identifies the sector (e.g. "lider.usinagem")
+  if (fallbackHints && fallbackHints.length > 0) {
+    for (const hint of fallbackHints) {
+      const norm = String(hint || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      if (!norm) continue;
+      if (norm.includes('tampo')) return 'tampos';
+      if (norm.includes('usinag')) return 'usinagem';
+      if (norm.includes('marcen')) return 'marcenaria';
+      if (norm.includes('montag')) return 'montagem';
+      if (norm.includes('pintur') || norm.includes('retoque') || norm.includes('lustra')) return 'pintura';
+      if (norm.includes('tapec')) return 'tapecaria';
+      if (norm.includes('prepar')) return 'preparacao';
+      if (norm.includes('serrar') || norm.includes('corte')) return 'serraria_corte';
+      if (norm.includes('lixac')) return 'lixacao';
+      if (norm.includes('embalag')) return 'embalagem';
+      if (norm.includes('almox')) return 'almoxarifado';
+      if (norm.includes('exped')) return 'expedicao';
+      if (norm.includes('manut')) return 'manutencao';
+      if (norm.includes('ferram')) return 'ferramentaria';
+      if (norm.includes('qualid')) return 'qualidade';
+    }
+  }
+
   return null;
 }
 
@@ -860,7 +944,7 @@ export const SECTOR_OPERATION_STATUS_SHORT_LABELS: Record<SectorOperationStatus,
   concluido: 'Concluído / Disp.',
 };
 
-export function getSectorStatusOptions(sector: ProductionSector): SectorOperationStatus[] {
+export function getSectorStatusOptions(sector: OperationalSectorKey): SectorOperationStatus[] {
   if (sector === 'tampos') {
     return ['na_fila', 'em_producao', 'enviado_montagem', 'aguardando_mp', 'concluido'];
   }
@@ -869,7 +953,7 @@ export function getSectorStatusOptions(sector: ProductionSector): SectorOperatio
 
 export function normalizeSectorOpStatus(
   status: SectorOperationStatus | undefined,
-  sector: ProductionSector,
+  sector: OperationalSectorKey,
 ): SectorOperationStatus {
   if (!status) return 'na_fila';
   if (status === 'enviado_pintura') return 'concluido';
@@ -935,11 +1019,11 @@ export function getSupplySectorLabel(sectorKey: string | undefined | null): stri
 
 export function getActiveItemOccurrences(
   item?: BatchItem | null,
-): Array<{ sector: ProductionSector; occurrence: SectorOccurrenceRecord }> {
+): Array<{ sector: OperationalSectorKey; occurrence: SectorOccurrenceRecord }> {
   if (!item?.sectorOperations) return [];
-  const list: Array<{ sector: ProductionSector; occurrence: SectorOccurrenceRecord }> = [];
+  const list: Array<{ sector: OperationalSectorKey; occurrence: SectorOccurrenceRecord }> = [];
   for (const [sec, op] of Object.entries(item.sectorOperations) as Array<
-    [ProductionSector, SectorOperationState | undefined]
+    [OperationalSectorKey, SectorOperationState | undefined]
   >) {
     if (op?.occurrence?.active) {
       list.push({ sector: sec, occurrence: op.occurrence });
@@ -951,7 +1035,7 @@ export function getActiveItemOccurrences(
 export function getActiveMissingMaterialAlerts(
   item?: BatchItem | null,
 ): Array<{
-  sector: ProductionSector;
+  sector: OperationalSectorKey;
   note: string;
   responsibleSector?: string;
   responsibleSectorLabel?: string;
@@ -962,7 +1046,7 @@ export function getActiveMissingMaterialAlerts(
 }> {
   if (!item?.sectorOperations) return [];
   const list: Array<{
-    sector: ProductionSector;
+    sector: OperationalSectorKey;
     note: string;
     responsibleSector?: string;
     responsibleSectorLabel?: string;
@@ -972,7 +1056,7 @@ export function getActiveMissingMaterialAlerts(
     reportedBy?: string;
   }> = [];
   for (const [sec, op] of Object.entries(item.sectorOperations) as Array<
-    [ProductionSector, SectorOperationState | undefined]
+    [OperationalSectorKey, SectorOperationState | undefined]
   >) {
     if (op?.status === 'aguardando_mp') {
       list.push({

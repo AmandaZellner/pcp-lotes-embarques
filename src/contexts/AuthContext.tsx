@@ -3,7 +3,7 @@ import { TENANT_ID } from '../firebase';
 import {
   resolveLinkedProductionSector,
   ROLE_META,
-  type ProductionSector,
+  type OperationalSectorKey,
   type UserProfile,
   type UserRole,
 } from '../types/pcp';
@@ -25,12 +25,12 @@ interface AuthContextValue {
   isPrimaryAdmin: boolean;
   realRole: UserRole;
   effectiveRole: UserRole;
-  effectiveSector: ProductionSector | null;
+  effectiveSector: OperationalSectorKey | null;
   isSectorLeaderView: boolean;
   permissions: (typeof ROLE_META)[UserRole];
   previewRole: UserRole | null;
-  previewSector: ProductionSector | null;
-  setPreviewRole: (role: UserRole | null, sector?: ProductionSector | null) => void;
+  previewSector: OperationalSectorKey | null;
+  setPreviewRole: (role: UserRole | null, sector?: OperationalSectorKey | null) => void;
   needsAdminSetup: boolean;
   loading: boolean;
   authError: string | null;
@@ -49,7 +49,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionUser, setSessionUser] = useState<AuthenticatedSessionUser | null>(null);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [previewRole, setPreviewRoleState] = useState<UserRole | null>(null);
-  const [previewSector, setPreviewSectorState] = useState<ProductionSector | null>(null);
+  const [previewSector, setPreviewSectorState] = useState<OperationalSectorKey | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -154,12 +154,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const realRole: UserRole = profile?.role ?? 'visualizacao';
   const effectiveRole: UserRole =
     realRole === 'admin_pcp' && previewRole ? previewRole : realRole;
-  const effectiveSector: ProductionSector | null =
+  const effectiveSector: OperationalSectorKey | null =
     realRole === 'admin_pcp' && previewRole
       ? previewRole === 'producao'
         ? previewSector
         : null
-      : resolveLinkedProductionSector(realRole, profile?.sector);
+      : resolveLinkedProductionSector(realRole, profile?.sector, [
+          profile?.displayName,
+          profile?.username,
+        ]) ??
+        (realRole === 'producao'
+          ? profile?.sector?.trim() || profile?.displayName?.trim() || 'producao'
+          : null);
   const isSectorLeaderView = effectiveRole === 'producao' && effectiveSector !== null;
 
   const permissions = useMemo(() => {

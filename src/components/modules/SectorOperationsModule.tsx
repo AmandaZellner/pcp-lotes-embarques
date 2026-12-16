@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  canonicalizeSectorKey,
+  getSectorDisplayName,
   getSectorStatusOptions,
   getSupplySectorLabel,
   isSectorOpCompleted,
@@ -27,8 +29,8 @@ import {
   type BatchSpecialDeadline,
   type FactoryCalendarException,
   type InterSectorRequest,
+  type OperationalSectorKey,
   type ProductionBatch,
-  type ProductionSector,
   type ProductRouting,
   type RoutingStage,
   type SectorOccurrenceReason,
@@ -86,15 +88,49 @@ type QuickStatusFilter =
   | 'aguardando_mp'
   | 'concluido';
 
-const SECTOR_HINTS: Record<ProductionSector, string> = {
+const SECTOR_HINTS: Record<string, string> = {
   tampos: 'Fabricação de tampos, bordas, colagem e acabamentos planos',
   marcenaria: 'Corte, usinagem, caixas e estruturas de madeira',
+  usinagem: 'Usinagem CNC, furação, fresagem e preparação de componentes',
+  preparacao: 'Preparação de peças, pré-acabamento e abastecimento produtivo',
+  serraria_corte: 'Corte de chapas, painéis e peças brutas',
+  lixacao: 'Lixação fina e preparação de superfícies',
   montagem: 'Bases, pré-montagem e montagem estrutural',
-  pintura: 'Preparação, cor, verniz e acabamento superficial',
+  pintura: 'Retoque, pintura, verniz e acabamento superficial',
   tapecaria: 'Estofamento, revestimento e costura',
+  embalagem: 'Proteção, conferência e embalagem para expedição',
   almoxarifado: 'Separação de insumos, ferragens, componentes e PES',
   expedicao: 'Conferência final, embalagem e carregamento por onda',
 };
+
+function matchesExtendedSectorRouting(
+  item: BatchItem,
+  routingStages: RoutingStage[],
+  sector: OperationalSectorKey,
+): boolean {
+  const canon = canonicalizeSectorKey(sector) || sector;
+  const rawText = [
+    item.etapaA,
+    item.etapaB,
+    item.etapaC,
+    item.etapaD,
+    item.etapaE,
+    ...routingStages.map((s) => s.subAssembly),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (!rawText) return false;
+  if (canon === 'usinagem') return /usinag|cnc/.test(rawText);
+  if (canon === 'preparacao') return /prepar/.test(rawText);
+  if (canon === 'serraria_corte') return /serrar|\bcorte\b/.test(rawText);
+  if (canon === 'lixacao') return /lixa/.test(rawText);
+  if (canon === 'embalagem') return /embalag/.test(rawText);
+  return false;
+}
 
 const STATUS_SELECT_STYLES: Record<SectorOperationStatus, string> = {
   na_fila: 'bg-slate-100 text-slate-800 border-slate-300',
@@ -106,7 +142,7 @@ const STATUS_SELECT_STYLES: Record<SectorOperationStatus, string> = {
 };
 
 interface Props {
-  sector: ProductionSector;
+  sector: OperationalSectorKey;
   batches: ProductionBatch[];
   batchItems: BatchItem[];
   specialDeadlines: BatchSpecialDeadline[];
@@ -119,7 +155,7 @@ interface Props {
   loading: boolean;
   onUpdateSectorStatus: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     nextStatus: SectorOperationStatus,
     options?: {
       missingMaterialNote?: string;
@@ -129,7 +165,7 @@ interface Props {
   ) => Promise<void>;
   onCreateInterSectorRequest: (
     item: BatchItem,
-    fromSector: ProductionSector,
+    fromSector: OperationalSectorKey,
     input: {
       toSector: string;
       missingDescription: string;
@@ -151,7 +187,7 @@ interface Props {
   ) => Promise<{ completed: boolean; fulfilledTotal: number }>;
   onLogSectorProduction: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     input: {
       producedNow: number;
       reworkQty: number;
@@ -164,7 +200,7 @@ interface Props {
   ) => Promise<void>;
   onReportSectorOccurrence: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     input: {
       reason: SectorOccurrenceReason;
       notes: string;
@@ -174,11 +210,12 @@ interface Props {
   ) => Promise<void>;
   onResolveSectorOccurrence: (
     item: BatchItem,
-    sector: ProductionSector,
+    sector: OperationalSectorKey,
     userName: string,
     routingStages?: RoutingStage[],
   ) => Promise<void>;
   onUpdateLaminadoAp?: (itemId: string, laminadoAp: string) => Promise<void>;
+  onOpenOccurrencesTab?: () => void;
 }
 
 interface SectorOpEntry {
@@ -242,7 +279,7 @@ interface SectorOpEntry {
 
 function resolveInitialSectorStatus(
   item: BatchItem,
-  sector: ProductionSector,
+  sector: OperationalSectorKey,
   matchingStages: RoutingStage[],
   isItemCompleted: boolean,
   _proximoSetor: string,
@@ -337,6 +374,7 @@ export function SectorOperationsModule({
   onReportSectorOccurrence,
   onResolveSectorOccurrence,
   onUpdateLaminadoAp,
+  onOpenOccurrencesTab,
 }: Props) {
   const today = todayISO();
   const currentWeekMonday = getMondayOfWeek(today);
@@ -457,7 +495,16 @@ export function SectorOperationsModule({
 
       const fallbackTapecaria = sector === 'tapecaria' && hasTapecaria && matchingStages.length === 0;
       const fallbackExpedicao = sector === 'expedicao' && routingStages.length === 0;
-      if (matchingStages.length === 0 && !fallbackTapecaria && !fallbackExpedicao) continue;
+      const matchedExtended =
+        matchingStages.length === 0 && matchesExtendedSectorRouting(item, routingStages, sector);
+      if (
+        matchingStages.length === 0 &&
+        !fallbackTapecaria &&
+        !fallbackExpedicao &&
+        !matchedExtended
+      ) {
+        continue;
+      }
 
       let subConjuntoInstrucao = '';
       let proximoSetor = '';
@@ -472,6 +519,9 @@ export function SectorOperationsModule({
       } else if (sector === 'expedicao') {
         subConjuntoInstrucao = 'Conferência Final · Carregamento';
         proximoSetor = 'Embarque Final';
+      } else if (matchedExtended) {
+        subConjuntoInstrucao = getSectorDisplayName(sector);
+        proximoSetor = 'Próxima Etapa';
       }
 
       const deadlineInfo = computeFactoryDeadline(effectiveShipDate, weightMap);
@@ -589,22 +639,33 @@ export function SectorOperationsModule({
     return list;
   }, [batchItems, specialDeadlines, batchByCode, weightMap, routingByProductKey, sector, today]);
 
-  // Real-time inter-sector pendencies assigned to THIS sector
+  // Real-time inter-sector pendencies assigned to THIS sector (canonicalized match)
+  const sectorCanon = canonicalizeSectorKey(sector) || sector;
   const incomingPendencies = useMemo(
-    () => interSectorRequests.filter((r) => r.toSector === sector),
-    [interSectorRequests, sector],
+    () =>
+      interSectorRequests.filter(
+        (r) => (canonicalizeSectorKey(r.toSector) || r.toSector) === sectorCanon,
+      ),
+    [interSectorRequests, sectorCanon],
+  );
+  const incomingOpenCount = useMemo(
+    () => incomingPendencies.filter((r) => r.status !== 'concluido').length,
+    [incomingPendencies],
   );
 
   // Quick lookup of open inter-sector request by itemId for THIS requesting sector
   const outgoingRequestByItemId = useMemo(() => {
     const map = new Map<string, InterSectorRequest>();
     for (const r of interSectorRequests) {
-      if (r.fromSector === sector && r.status !== 'concluido') {
+      if (
+        (canonicalizeSectorKey(r.fromSector) || r.fromSector) === sectorCanon &&
+        r.status !== 'concluido'
+      ) {
         map.set(r.itemId, r);
       }
     }
     return map;
-  }, [interSectorRequests, sector]);
+  }, [interSectorRequests, sectorCanon]);
 
   // Items in THIS sector recently unblocked after MP delivery
   const recentlyReleasedItems = useMemo(
@@ -977,7 +1038,10 @@ export function SectorOperationsModule({
     )} a ${formatBRShortDate(fri)})`;
   }, [selectedWeekMonday, weekMode, weightMap]);
 
-  const sectorLabel = PRODUCTION_SECTOR_LABELS[sector];
+  const sectorLabel = getSectorDisplayName(sector);
+  const sectorHint =
+    SECTOR_HINTS[sectorCanon] ??
+    `Operação diária do setor ${sectorLabel} · apontamentos e ocorrências`;
 
   return (
     <div className="space-y-4">
@@ -988,7 +1052,7 @@ export function SectorOperationsModule({
             Operação Diária · Setor {sectorLabel}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {SECTOR_HINTS[sector]} · Conectado em tempo real ao PCP
+            {sectorHint} · Conectado em tempo real ao PCP
           </p>
         </div>
 
@@ -1383,6 +1447,15 @@ export function SectorOperationsModule({
                 className="px-3 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer"
               >
                 Ver Todas as Semanas
+              </button>
+            )}
+            {onOpenOccurrencesTab && incomingOpenCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenOccurrencesTab}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-md cursor-pointer"
+              >
+                Abrir Ocorrências &amp; Pendências ({incomingOpenCount})
               </button>
             )}
           </div>

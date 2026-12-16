@@ -17,19 +17,20 @@ import type {
   CalendarExceptionType,
   CalendarScope,
   FactoryCalendarException,
-  ProductionSector,
+  OperationalSectorKey,
   SectorEmployee,
   SectorHeadcountMap,
   TeamVacationKind,
   TeamVacationRecord,
 } from '../types/pcp';
 import {
+  canonicalizeSectorKey,
   getCalendarScopeLabel,
+  getSectorDisplayName,
   isAbsenceActiveOnDate,
   isCollectiveVacationKind,
   isIndividualAbsenceKind,
   isStandardCalendarScope,
-  PRODUCTION_SECTOR_LABELS,
   PRODUCTION_SECTORS,
   TEAM_ABSENCE_KIND_LABELS,
   TEAM_ABSENCE_SHORT_LABELS,
@@ -64,7 +65,7 @@ interface CalendarVacationModalProps {
   open: boolean;
   onClose: () => void;
   canManage: boolean;
-  scopedSector?: ProductionSector | null;
+  scopedSector?: OperationalSectorKey | null;
   calendarExceptions: FactoryCalendarException[];
   teamVacations: TeamVacationRecord[];
   sectorEmployees?: SectorEmployee[];
@@ -196,16 +197,24 @@ export function CalendarVacationModal({
   // When a Sector Leader opens the calendar, show ONLY factory-wide + their own sector records
   const visibleCalendarExceptions = useMemo(() => {
     if (!scopedSector) return calendarExceptions;
+    const scopedCanon = canonicalizeSectorKey(scopedSector) || scopedSector;
     return calendarExceptions.filter(
-      (ex) => !ex.scope || ex.scope === 'fabrica_geral' || ex.scope === scopedSector,
+      (ex) =>
+        !ex.scope ||
+        ex.scope === 'fabrica_geral' ||
+        ex.scope === scopedSector ||
+        canonicalizeSectorKey(ex.scope) === scopedCanon,
     );
   }, [calendarExceptions, scopedSector]);
 
   const visibleTeamVacations = useMemo(() => {
     if (!scopedSector) return teamVacations;
+    const scopedCanon = canonicalizeSectorKey(scopedSector) || scopedSector;
     return teamVacations.filter(
       (v) =>
-        (v.kind === 'coletiva' && v.sector === 'fabrica_geral') || v.sector === scopedSector,
+        (v.kind === 'coletiva' && v.sector === 'fabrica_geral') ||
+        v.sector === scopedSector ||
+        canonicalizeSectorKey(v.sector) === scopedCanon,
     );
   }, [teamVacations, scopedSector]);
 
@@ -579,13 +588,13 @@ export function CalendarVacationModal({
                 {canManage
                   ? 'Gestão PCP'
                   : scopedSector
-                    ? `Somente leitura · Setor ${PRODUCTION_SECTOR_LABELS[scopedSector]} e Fábrica Geral`
+                    ? `Somente leitura · Setor ${getSectorDisplayName(scopedSector)} e Fábrica Geral`
                     : 'Somente leitura'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {scopedSector
-                ? `Exibindo apenas feriados gerais da fábrica e férias vinculadas ao setor ${PRODUCTION_SECTOR_LABELS[scopedSector]}. Alterações somente via PCP.`
+                ? `Exibindo apenas feriados gerais da fábrica e férias vinculadas ao setor ${getSectorDisplayName(scopedSector)}. Alterações somente via PCP.`
                 : 'Regra Franco Bachot 5×2 (42h/sem · média 8,4h/dia útil). Feriados e férias coletivas/setoriais descontam dias úteis; férias individuais alertam capacidade reduzida.'}
             </p>
           </div>
@@ -863,7 +872,7 @@ export function CalendarVacationModal({
                       <tr>
                         <td colSpan={canManage ? 5 : 4} className="py-6 text-center text-slate-500">
                           {scopedSector
-                            ? `Nenhum feriado geral ou do setor ${PRODUCTION_SECTOR_LABELS[scopedSector]} cadastrado.`
+                            ? `Nenhum feriado geral ou do setor ${getSectorDisplayName(scopedSector)} cadastrado.`
                             : 'Nenhum feriado ou ponte cadastrado ainda.'}
                         </td>
                       </tr>
@@ -1228,7 +1237,7 @@ export function CalendarVacationModal({
                       <tr>
                         <td colSpan={canManage ? 5 : 4} className="py-6 text-center text-slate-500">
                           {scopedSector
-                            ? `Nenhum registro de férias ou afastamento no setor ${PRODUCTION_SECTOR_LABELS[scopedSector]}.`
+                            ? `Nenhum registro de férias ou afastamento no setor ${getSectorDisplayName(scopedSector)}.`
                             : 'Nenhum registro de férias, atestado ou afastamento cadastrado ainda.'}
                         </td>
                       </tr>

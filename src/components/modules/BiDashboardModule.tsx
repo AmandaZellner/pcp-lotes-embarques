@@ -34,7 +34,7 @@ import {
 import {
   getActiveItemOccurrences,
   getActiveMissingMaterialAlerts,
-  PRODUCTION_SECTOR_LABELS,
+  getSectorDisplayName,
   type BatchItem,
   type FabricationType,
   type ProductionBatch,
@@ -760,7 +760,7 @@ export function BiDashboardModule({
           pedido: getPrimaryOrderNumber(it.raw),
           lote: it.lote,
           produto: it.raw.produto,
-          sectorLabel: PRODUCTION_SECTOR_LABELS[occSec],
+          sectorLabel: getSectorDisplayName(occSec),
           reasonLabel: occurrence.reasonLabel,
           notes: occurrence.notes,
           reportedByName: occurrence.reportedByName,

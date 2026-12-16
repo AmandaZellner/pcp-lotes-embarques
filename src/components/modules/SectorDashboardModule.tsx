@@ -24,8 +24,8 @@ import type {
   BatchItem,
   BatchSpecialDeadline,
   FactoryCalendarException,
+  OperationalSectorKey,
   ProductionBatch,
-  ProductionSector,
   ProductRouting,
   RoutingStage,
   SectorEmployee,
@@ -33,13 +33,14 @@ import type {
   TeamVacationRecord,
 } from '../../types/pcp';
 import {
-  ALL_ROUTING_SECTORS,
+  canonicalizeSectorKey,
   getCalendarScopeLabel,
+  getSectorDisplayName,
   isAbsenceActiveOnDate,
   isCollectiveVacationKind,
   isIndividualAbsenceKind,
   isSectorOpCompleted,
-  PRODUCTION_SECTOR_LABELS,
+  SECTOR_LEADER_OPTIONS,
   TEAM_ABSENCE_SHORT_LABELS,
 } from '../../types/pcp';
 import {
@@ -78,8 +79,8 @@ function normalizeEmployeeKey(raw: string): string {
 type PeriodFilterMode = 'month' | 'week' | 'all';
 
 interface SectorDashboardModuleProps {
-  sector: ProductionSector;
-  onChangeSector?: (sector: ProductionSector) => void;
+  sector: OperationalSectorKey;
+  onChangeSector?: (sector: OperationalSectorKey) => void;
   batches: ProductionBatch[];
   batchItems: BatchItem[];
   specialDeadlines: BatchSpecialDeadline[];
@@ -92,6 +93,35 @@ interface SectorDashboardModuleProps {
   onOpenCalendarModal?: () => void;
   onOpenHeadcountModal?: () => void;
   loading: boolean;
+}
+
+function matchesExtendedSectorRouting(
+  item: BatchItem,
+  routingStages: RoutingStage[],
+  sector: OperationalSectorKey,
+): boolean {
+  const canon = canonicalizeSectorKey(sector) || sector;
+  const rawText = [
+    item.etapaA,
+    item.etapaB,
+    item.etapaC,
+    item.etapaD,
+    item.etapaE,
+    ...routingStages.map((s) => s.subAssembly),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (!rawText) return false;
+  if (canon === 'usinagem') return /usinag|cnc/.test(rawText);
+  if (canon === 'preparacao') return /prepar/.test(rawText);
+  if (canon === 'serraria_corte') return /serrar|\bcorte\b/.test(rawText);
+  if (canon === 'lixacao') return /lixa/.test(rawText);
+  if (canon === 'embalagem') return /embalag/.test(rawText);
+  return false;
 }
 
 interface DailyLogAttribution {
@@ -368,7 +398,16 @@ export function SectorDashboardModule({
 
       const fallbackTapecaria = sector === 'tapecaria' && hasTapecaria && matchingStages.length === 0;
       const fallbackExpedicao = sector === 'expedicao' && routingStages.length === 0;
-      if (matchingStages.length === 0 && !fallbackTapecaria && !fallbackExpedicao) continue;
+      const matchedExtended =
+        matchingStages.length === 0 && matchesExtendedSectorRouting(item, routingStages, sector);
+      if (
+        matchingStages.length === 0 &&
+        !fallbackTapecaria &&
+        !fallbackExpedicao &&
+        !matchedExtended
+      ) {
+        continue;
+      }
 
       const deadlineInfo = computeFactoryDeadline(effectiveShipDate, weightMap);
       const shippingWeekMonday = deadlineInfo.shippingWeekMonday || effectiveShipDate;
@@ -599,8 +638,14 @@ export function SectorDashboardModule({
     const evalDate = refDateISO || today;
     const isRefToday = evalDate === today;
 
+    const sectorCanon = canonicalizeSectorKey(sector) || sector;
+    const isSameSector = (raw?: string | null): boolean => {
+      if (!raw) return false;
+      return raw === sector || (canonicalizeSectorKey(raw) || raw) === sectorCanon;
+    };
+
     const sectorRoster = sectorEmployees
-      .filter((emp) => emp.sector === sector)
+      .filter((emp) => isSameSector(emp.sector))
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
     const roleByNormName = new Map<string, string>();
@@ -614,19 +659,24 @@ export function SectorDashboardModule({
     const totalHeadcount =
       sectorRoster.length > 0
         ? sectorRoster.length
-        : Math.max(0, Math.round(Number(sectorHeadcounts?.[sector]) || 0));
+        : Math.max(
+            0,
+            Math.round(
+              Number(sectorHeadcounts?.[sector] ?? sectorHeadcounts?.[sectorCanon]) || 0,
+            ),
+          );
 
     const collectiveExToday = calendarExceptions.find(
       (ex) =>
         ex.type === 'ferias_coletivas' &&
-        (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sector) &&
+        (!ex.scope || ex.scope === 'fabrica_geral' || isSameSector(ex.scope)) &&
         ex.date <= evalDate &&
         (ex.endDate || ex.date) >= evalDate,
     );
     const collectiveVacToday = teamVacations.find(
       (v) =>
         isCollectiveVacationKind(v.kind) &&
-        (v.sector === 'fabrica_geral' || v.sector === sector) &&
+        (v.sector === 'fabrica_geral' || isSameSector(v.sector)) &&
         isAbsenceActiveOnDate(v, evalDate),
     );
     const collectiveStopToday = Boolean(collectiveExToday || collectiveVacToday);
@@ -646,7 +696,7 @@ export function SectorDashboardModule({
     for (const v of teamVacations) {
       if (
         isIndividualAbsenceKind(v.kind) &&
-        v.sector === sector &&
+        isSameSector(v.sector) &&
         isAbsenceActiveOnDate(v, evalDate)
       ) {
         const key = normalizeEmployeeKey(v.employeeName) || v.id;
@@ -666,7 +716,7 @@ export function SectorDashboardModule({
       .filter(
         (v) =>
           isIndividualAbsenceKind(v.kind) &&
-          v.sector === sector &&
+          isSameSector(v.sector) &&
           v.startDate >= tomorrowISO &&
           v.startDate <= horizonISO,
       )
@@ -678,7 +728,7 @@ export function SectorDashboardModule({
       .filter(
         (v) =>
           isIndividualAbsenceKind(v.kind) &&
-          v.sector === sector &&
+          isSameSector(v.sector) &&
           v.startDate > evalDate,
       )
       .sort((a, b) => {
@@ -893,7 +943,7 @@ export function SectorDashboardModule({
     for (const v of teamVacations) {
       if (
         isCollectiveVacationKind(v.kind) &&
-        (v.sector === 'fabrica_geral' || v.sector === sector) &&
+        (v.sector === 'fabrica_geral' || isSameSector(v.sector)) &&
         v.startDate >= tomorrowISO &&
         v.startDate <= horizonISO
       ) {
@@ -907,7 +957,7 @@ export function SectorDashboardModule({
     for (const ex of calendarExceptions) {
       if (
         ex.type === 'ferias_coletivas' &&
-        (!ex.scope || ex.scope === 'fabrica_geral' || ex.scope === sector) &&
+        (!ex.scope || ex.scope === 'fabrica_geral' || isSameSector(ex.scope)) &&
         ex.date >= tomorrowISO &&
         ex.date <= horizonISO
       ) {
@@ -1219,7 +1269,7 @@ export function SectorDashboardModule({
     };
   }, [periodItems, refDateISO, matrixSearch, hideCompletedRows]);
 
-  const sectorLabel = PRODUCTION_SECTOR_LABELS[sector];
+  const sectorLabel = getSectorDisplayName(sector);
 
   return (
     <div className="space-y-4">
@@ -1248,15 +1298,18 @@ export function SectorDashboardModule({
               <Factory className="w-3.5 h-3.5 text-slate-400" />
               <select
                 value={sector}
-                onChange={(e) => onChangeSector(e.target.value as ProductionSector)}
+                onChange={(e) => onChangeSector(e.target.value as OperationalSectorKey)}
                 aria-label="Selecionar setor produtivo"
                 className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
               >
-                {ALL_ROUTING_SECTORS.map((sec) => (
-                  <option key={sec} value={sec}>
-                    Setor: {PRODUCTION_SECTOR_LABELS[sec]}
+                {SECTOR_LEADER_OPTIONS.map((opt) => (
+                  <option key={opt.sector} value={opt.sector}>
+                    Setor: {opt.label}
                   </option>
                 ))}
+                {!SECTOR_LEADER_OPTIONS.some((o) => o.sector === sector) && (
+                  <option value={sector}>Setor: {sectorLabel}</option>
+                )}
               </select>
             </div>
           )}

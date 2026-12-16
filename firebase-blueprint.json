@@ -718,10 +718,7 @@
         "uf": { "type": "string", "maxLength": 8 },
         "productionDeadlineISO": { "type": "string", "maxLength": 24 },
         "shippingDeadlineISO": { "type": "string", "maxLength": 24 },
-        "fromSector": {
-          "type": "string",
-          "enum": ["marcenaria", "tampos", "montagem", "pintura", "tapecaria", "expedicao", "almoxarifado"]
-        },
+        "fromSector": { "type": "string", "maxLength": 64 },
         "fromSectorLabel": { "type": "string", "maxLength": 64 },
         "toSector": { "type": "string", "maxLength": 64 },
         "toSectorLabel": { "type": "string", "maxLength": 64 },
